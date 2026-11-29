@@ -7,6 +7,15 @@ and TerminalDB uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Recover when a background service fails to start, for example after a macOS
+  update, instead of showing **Reconnecting** indefinitely. TerminalDB confirms
+  that each service answers, registers a stopped one again, and **Try Now**
+  restarts it. Running shells are never stopped.
+- Show advice about This Mac's background service, not LAN or VPN checks, when
+  a local session cannot connect.
+
 ## [0.6.12] - 2026-11-11
 
 ### Changed

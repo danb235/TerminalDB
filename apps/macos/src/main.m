@@ -3906,7 +3906,7 @@ static BOOL TerminalDBReapShell(pid_t pid) {
         } else if (pane.sessionClient.inputUncertain) {
             // The inline button explicitly acknowledges the visible warning.
             [pane.sessionClient acknowledgeUncertainInput];
-        } else if (!pane.sessionClient.connected || pane.sessionClient.snapshotFailed) [pane.sessionClient reconnect];
+        } else if (!pane.sessionClient.connected || pane.sessionClient.snapshotFailed) [pane.sessionClient retryNow];
         else [pane.sessionClient request:@"control.acquire" payload:@{} completion:^(NSDictionary *result) {
             if (result[@"error"]) [pane showPeerError:result[@"error"]];
         }];

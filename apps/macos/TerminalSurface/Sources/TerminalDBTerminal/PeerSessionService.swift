@@ -351,6 +351,8 @@ public final class TDBSessionClient: NSObject {
     private var hostClockReceived = 0.0
     private var wakeObserver: NSObjectProtocol?
     private var networkObserver: NSObjectProtocol?
+    private var serviceObserver: NSObjectProtocol?
+    private var localServiceUnavailable = false
     @objc public private(set) var inputUncertain = false
     private var recoveryKey: String { (workstationID.isEmpty ? "local" : workstationID) + ":" + sessionID }
     private func markUncertain() {
@@ -370,11 +372,16 @@ public final class TDBSessionClient: NSObject {
                   note.userInfo?["available"] as? Bool == true else { return }
             self.reconnect()
         }
+        serviceObserver = NotificationCenter.default.addObserver(forName: TDBPeerServices.stateChanged, object: nil, queue: .main) { [weak self] _ in
+            guard let self, !self.deliberatelyClosed, self.localServiceUnavailable else { return }
+            self.reconnect()
+        }
     }
     deinit {
         healthTimer?.invalidate()
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
         if let networkObserver { NotificationCenter.default.removeObserver(networkObserver) }
+        if let serviceObserver { NotificationCenter.default.removeObserver(serviceObserver) }
         connection?.close()
     }
 
@@ -392,6 +399,7 @@ public final class TDBSessionClient: NSObject {
         do {
             let connection = try PeerLocalConnection.connect(name)
             self.connection = connection
+            localServiceUnavailable = false
             connection.receive = { [weak self] message in
                 guard let self, self.connectionGeneration == current else { return }
                 self.receive(message)
@@ -404,7 +412,14 @@ public final class TDBSessionClient: NSObject {
             connection.start()
             connection.send(["type": "hello", "version": PeerProtocol.version, "secret": secret,
                              "clientId": clientID, "role": "native"])
-        } catch { lostConnection() }
+        } catch {
+            // The local socket itself is unavailable, whichever Mac the
+            // session is on, so network advice would be wrong here.
+            localServiceUnavailable = true
+            lastConnectionError = MainActor.assumeIsolated { TDBPeerServices.failure } ?? PeerServiceStartup.unavailable
+            TDBPeerServices.connectionFailed()
+            lostConnection()
+        }
     }
 
     private func receive(_ message: [String: Any]) {
@@ -580,6 +595,11 @@ public final class TDBSessionClient: NSObject {
         reconnect()
         PeerInputRecovery.set(recoveryKey, uncertain: false)
         inputUncertain = false; sequence = 0
+    }
+    // The explicit Try Now action also repairs a stopped background service.
+    @objc public func retryNow() {
+        if !connected { TDBPeerServices.retry() }
+        reconnect()
     }
     @objc public func reconnect() {
         connectionGeneration += 1; connection?.close(); connection = nil

@@ -15,17 +15,57 @@ public final class TDBWorkspaceReferences: NSObject {
 
 @objc(TDBPeerServices)
 public final class TDBPeerServices: NSObject {
+    static let stateChanged = Notification.Name("TDBPeerServicesStateChanged")
     private static var children: [Process] = []
+    @MainActor private static var startup: Task<Void, Error>?
+    @MainActor private static var retryRequests = 0
+    @MainActor private static var limit = PeerServiceStartup.AutomaticLimit()
+    @MainActor private(set) static var failure: String?
+    private static var installed: Bool { Bundle.main.bundlePath == "/Applications/TerminalDB.app" }
     @objc(startWithCompletion:)
     public static func start(completion: @escaping (NSError?) -> Void) {
         Task { @MainActor in
-            do { try await startServices(); completion(nil) }
+            do { try await run(refreshStopped: true).value; completion(nil) }
             catch { completion(error as NSError) }
         }
     }
-    @MainActor private static func startServices() async throws {
-        if Bundle.main.bundlePath == "/Applications/TerminalDB.app" {
+    // A person asked to try again. Join a run already in progress, skipping the
+    // rest of its grace period, or start one.
+    @objc public static func retry() {
+        Task { @MainActor in
+            guard installed else { return }
+            retryRequests += 1
+            _ = run(refreshStopped: true)
+        }
+    }
+    // A client could not reach a local socket. Repair only stopped services.
+    static func connectionFailed() {
+        Task { @MainActor in
+            guard installed, startup == nil, limit.admit(now: PeerClock.now) else { return }
+            // launchd may still relaunch it. Refresh only after the grace period.
+            _ = run(refreshStopped: false)
+        }
+    }
+    @MainActor private static func run(refreshStopped: Bool) -> Task<Void, Error> {
+        if let startup { return startup }
+        let task = Task { @MainActor in
+            var healthy = false
+            defer {
+                startup = nil
+                limit.finish(now: PeerClock.now, healthy: healthy)
+                // Waiting clients reconnect now instead of after their backoff.
+                if installed { NotificationCenter.default.post(name: stateChanged, object: nil) }
+            }
+            do { try await startServices(refreshStopped: refreshStopped); healthy = true; failure = nil }
+            catch { failure = error.localizedDescription; throw error }
+        }
+        startup = task
+        return task
+    }
+    @MainActor private static func startServices(refreshStopped: Bool) async throws {
+        if installed {
             try PeerPaths.prepare()
+            var registered: [(SMAppService, String, String)] = []
             for (socket, executable, identifier) in [
                 ("host", "TerminalDBSessionHost", "com.terminaldb.session-host"),
                 ("peer", "TerminalDBPeerAgent", "com.terminaldb.peer-agent")
@@ -41,7 +81,7 @@ public final class TDBPeerServices: NSObject {
                     continue
                 }
                 let service = SMAppService.loginItem(identifier: identifier)
-                if service.status == .enabled {
+                if refreshStopped && service.status == .enabled {
                     _ = try await repairStoppedService(service, socket: socket, executable: executable)
                 }
                 if service.status == .notRegistered || service.status == .notFound {
@@ -53,7 +93,17 @@ public final class TDBPeerServices: NSObject {
                 guard service.status == .enabled else {
                     throw PeerFailure("TerminalDB could not register its background services. Reinstall it in Applications, then reopen it.")
                 }
+                registered.append((service, socket, executable))
             }
+            let checks = registered.map { service, socket, executable in
+                Task { @MainActor in try await confirmRunning(service, socket: socket, executable: executable) }
+            }
+            // Let every check finish, so none keeps refreshing after this run.
+            var failed: Error?
+            for check in checks {
+                do { try await check.value } catch { failed = error }
+            }
+            if let failed { throw failed }
         } else {
             // Development/automated QA starts the same signed helpers without
             // registering a worktree path as a persistent login service.
@@ -66,6 +116,28 @@ public final class TDBPeerServices: NSObject {
                 process.standardError = FileHandle.nullDevice
                 try process.run()
                 children.append(process)
+            }
+        }
+    }
+    @MainActor private static func confirmRunning(_ service: SMAppService, socket: String, executable: String) async throws {
+        var startup = PeerServiceStartup(now: PeerClock.now)
+        var seenRetries = retryRequests
+        while true {
+            if seenRetries != retryRequests { seenRetries = retryRequests; startup.requestRetry() }
+            let probe = try? PeerLocalConnection.connect(socket)
+            probe?.close()
+            switch startup.next(reachable: probe != nil, now: PeerClock.now) {
+            case .running: return
+            case .wait: try await Task.sleep(nanoseconds: 500_000_000)
+            case .refresh:
+                // A running helper owns its shells. Leave it alone even when it
+                // is not answering yet.
+                guard try await repairStoppedService(service, socket: socket, executable: executable) else { return }
+                if service.status == .requiresApproval {
+                    throw PeerFailure("Enable TerminalDB in System Settings → General → Login Items & Extensions, then reconnect.")
+                }
+                startup.refreshed(now: PeerClock.now)
+            case .failed: throw PeerFailure(PeerServiceStartup.failed)
             }
         }
     }
