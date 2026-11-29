@@ -489,7 +489,9 @@ static NSString *PeerBoundedText(NSString *text, NSUInteger limit) {
         [self.ledgerBar showActionError:message];
         [self refreshPeerToolbar]; return;
     }
-    if ([message hasPrefix:@"Reconnecting"]) message = [NSString stringWithFormat:@"Your session stays on %@. Check the LAN or VPN connection and keep that Mac awake.", [self peerWorkstationLabel]];
+    if ([message hasPrefix:@"Reconnecting"]) message = self.peerTarget.length == 0
+        ? @"Reconnecting to TerminalDB’s background service on This Mac. Choose Try Now if this does not clear."
+        : [NSString stringWithFormat:@"Your session stays on %@. Check the LAN or VPN connection and keep that Mac awake.", [self peerWorkstationLabel]];
     [self.ledgerBar showConnectionMessage:message];
     NSString *path = self.sessionClient.connected ? self.sessionClient.connectionPath :
         ([message.lowercaseString containsString:@"unreachable"] ? @"Unreachable" : @"Reconnecting");
@@ -639,7 +641,7 @@ static NSString *PeerBoundedText(NSString *text, NSUInteger limit) {
         if ([alert runModal] == NSAlertFirstButtonReturn) [self.sessionClient acknowledgeUncertainInput];
         return;
     }
-    if (!self.sessionClient.connected || self.sessionClient.snapshotFailed) { [self.sessionClient reconnect]; return; }
+    if (!self.sessionClient.connected || self.sessionClient.snapshotFailed) { [self.sessionClient retryNow]; return; }
     [self.sessionClient request:@"control.acquire" payload:@{} completion:^(NSDictionary *result) {}];
 }
 
@@ -709,6 +711,7 @@ static NSString *PeerBoundedText(NSString *text, NSUInteger limit) {
     owner.peerControlButton.enabled = client && !client.ended && !client.synchronizing && (!client.controlling || client.inputUncertain || !client.connected || client.snapshotFailed);
     owner.peerControlButton.toolTip = client.ended ? @"This shell has ended. Start a new terminal from the Workstations menu."
         : client.inputUncertain ? @"Check the terminal before typing again. Unconfirmed input is never repeated automatically."
+        : !client.connected && shown.peerTarget.length == 0 ? @"Waiting for TerminalDB’s background service on This Mac. Choose Try Now to restart it."
         : !client.connected ? [NSString stringWithFormat:@"Waiting for %@. Check that it is awake and logged in. When away, connect your VPN. Choose Try Now to reconnect.", host]
         : client.controlling ? @"This view controls typing and terminal size. Other viewers can take control."
         : @"View only. Take Control to type, resize, and change this session.";
