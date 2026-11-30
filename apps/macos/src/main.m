@@ -7772,6 +7772,13 @@ static BOOL TerminalDBReapShell(pid_t pid) {
         failures++;
     }
     setenv("ZDOTDIR", claudeLaunch.zshDotDirectory.fileSystemRepresentation, 1);
+    // Use the terminal identity that startShell gives its shells. An inherited
+    // Apple_Terminal value makes /etc/zshrc redirect HISTFILE per session.
+    const char *savedTermProgramValue = getenv("TERM_PROGRAM");
+    NSString *savedTermProgram = savedTermProgramValue != NULL
+        ? [NSString stringWithUTF8String:savedTermProgramValue]
+        : nil;
+    setenv("TERM_PROGRAM", "TerminalDB", 1);
     NSString *defaultHistory = TerminalDBClaudeCommandOutput(
         @"/bin/zsh", @[@"-l", @"-i", @"-c", @"print -r -- \"$HISTFILE\""], 3.0);
     NSString *expectedHistory =
@@ -7791,6 +7798,11 @@ static BOOL TerminalDBReapShell(pid_t pid) {
             isEqualToString:customHistory]) {
         fprintf(stderr, "FAIL zsh history location and user override\n");
         failures++;
+    }
+    if (savedTermProgram != nil) {
+        setenv("TERM_PROGRAM", savedTermProgram.UTF8String, 1);
+    } else {
+        unsetenv("TERM_PROGRAM");
     }
     if (savedZdotdir != nil) {
         setenv("ZDOTDIR", savedZdotdir.fileSystemRepresentation, 1);
