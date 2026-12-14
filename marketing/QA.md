@@ -182,7 +182,10 @@ signing in never starts sharing. A received profile offers Sign In on This
 Mac only when its shared access is not usable.
 
 - Static site validation (`python3 marketing/test_site.py`) passes with the
-  updated copy.
+  updated copy and illustration.
+- The AWS illustration shows a sign-in with its Sign In button on the sign-in
+  itself, its profiles indented under it without buttons, and a received
+  profile below. Its visual review is part of the pending browser review.
 - Local browser review at desktop and 390-pixel widths, including the AWS
   section and the source-offline FAQ through their normal controls: pending.
 

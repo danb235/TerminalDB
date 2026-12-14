@@ -22,7 +22,8 @@ left on the current tab's execution Mac, as a live countdown:
   `AWS · company-sso 42m · +2`.
 - In the last ten minutes it counts minutes and seconds, for example `9:41`.
 - With 30 minutes or less left it changes to the footer's attention color.
-- When a session has ended it asks for sign-in, for example `AWS · Sign in`.
+- When a session has ended, or when no sign-in is signed in, it asks for
+  sign-in, for example `AWS · Sign in`.
   When an estimated end time has passed it reads
   `AWS · Session may have ended`. With several sign-ins it names the one
   concerned.
@@ -82,17 +83,26 @@ profile. New tabs continue to open on This Mac.
 
 ## Sign-ins
 
-Each sign-in has a header with its name (for example **COMPANY-SSO**), its
-state, a detail line, and one visible button:
+Every sign-in has a header in the same style, with three lines and one
+visible button:
 
-| State | Detail | Button |
-| --- | --- | --- |
-| **Signed in · 7 h 12 min left** | Until about 4:34 PM | **Reauthenticate** |
-| **Signed in** | End time appears after your next sign-in | **Reauthenticate** |
-| **Signed out** | Ended 9:02 AM. Sign in to renew 6 profiles. | **Sign In** |
-| **Session may have ended** | Expected to end about 4:34 PM. Sign in to keep 6 profiles renewing. | **Sign In** |
-| **Sign-in status unknown** | Sign in to renew 6 profiles. | **Sign In** |
-| **Signing in…** | Finish signing in in your browser. | **Cancel** |
+- Its name, for example `company-sso`.
+- What kind of sign-in it is. An SSO sign-in reads "SSO" followed by its
+  portal host. A console sign-in reads "Console login" followed by its account
+  and principal.
+- Its state, with the time on the same line.
+
+| State line | Button |
+| --- | --- |
+| **Signed in · 3 h 12 min left · until about 4:34 PM** | **Reauthenticate** |
+| **Signed in** (no end time is known yet) | **Reauthenticate** |
+| **Signed out · ended 2:10 PM** | **Sign In** |
+| **Session may have ended · expected about 4:34 PM** | **Sign In** |
+| **Sign-in status unknown** | **Sign In** |
+| **Signing in… · finish in your browser** | **Cancel** |
+
+Hold the pointer over the state line for the full explanation, including why
+an end time is approximate.
 
 The state turns orange when the sign-in needs you, and when less than 30
 minutes remain. Only one browser sign-in runs at a time.
@@ -115,7 +125,7 @@ An SSO sign-in's profiles are collapsed under its header. Click the profile
 count (for example **6 profiles**) to show or hide them. TerminalDB remembers
 the choice for each sign-in. While the profiles are hidden, the header still
 reports problems in orange, for example "1 profile needs attention". A console
-sign-in is a single row, because it has one profile.
+sign-in has the same header and no profile count, because it has one profile.
 
 Profiles that do not belong to a sign-in on this Mac, such as profiles
 received from another Mac, are listed under **Other profiles**.
@@ -124,7 +134,8 @@ received from another Mac, are listed under **Other profiles**.
 
 AWS does not report when a session ends. TerminalDB times each sign-in from
 your last sign-in and an expected session length, so end times are estimates
-and are shown with "about".
+and are shown with "about". A note under the list says so: "Times marked
+“about” are measured from your last sign-in."
 
 - The default length is AWS's standard 8 hours for an SSO sign-in and 12
   hours for a console sign-in.
@@ -167,8 +178,9 @@ Common status lines:
   renewed.
 - **Ready · Updates automatically when connected**: the profile uses access
   shared from another Mac.
-- **Not checked yet** or **Checking access…**: the first check has not
-  finished.
+- **Checking…**: a check is queued or running.
+- **Checked after sign-in**: the sign-in is signed out and this profile has
+  not been checked. TerminalDB checks it once you sign in.
 - **Access until 6:10 PM**: the sign-in needs you, and this is how long the
   access already issued lasts.
 - **Signed out · sign in above to renew**: the sign-in needs you and no
@@ -200,7 +212,9 @@ A profile's actions menu contains, when they apply:
 
 ### Access checks
 
-TerminalDB checks access by itself. There is no button to press.
+TerminalDB checks access by itself. There is no button to press. The line at
+the top of the page says "Access is checked automatically.", and the tooltips
+on a sign-in's state line and on a profile's status line say the same.
 
 - After each sign-in completes, including one made in a terminal, it checks
   every configured profile of that sign-in once.
@@ -256,7 +270,11 @@ setup.
    organization set up IAM Identity Center, and a **Sign-in name** such as
    `company-sso`. TerminalDB suggests a name from the URL.
 3. Choose **Continue**. TerminalDB saves the sign-in and opens your browser.
-   Finish signing in there.
+   The sheet reads **Complete the Sign-In** while it waits. Complete the
+   sign-in in your browser. If AWS refuses the sign-in at once, the sheet says
+   why within a few seconds and returns to the form with what you typed.
+   **Cancel** stops the sign-in. If the sign-in could not be cancelled, the
+   sheet offers **Try to Cancel Again** and **Stop Waiting**.
 4. TerminalDB loads the accounts and roles you can use from AWS and lists
    them. Select the ones you want. Each selected role becomes a profile, with
    a suggested name you can change. For a long list, use the filter,
@@ -268,14 +286,14 @@ setup.
 To add more profiles to an existing SSO sign-in, choose **Add Profiles…** in
 its actions menu. Roles you already added are marked with their profile name.
 If AWS did not return every account or role, the sheet says the list is
-incomplete and offers **Load Again**.
+incomplete, still offers what did load, and offers **Load Again**.
 
 ### Add a console sign-in
 
 1. Choose **Add…**, select **AWS console sign-in**, and choose **Continue**.
 2. Enter a **Profile name** (for example `my-account`) and a **Region**.
-3. Choose **Sign In** and finish signing in in your browser. TerminalDB never
-   sees your password.
+3. Choose **Sign In** and complete the sign-in in your browser. TerminalDB
+   never sees your password.
 
 The profile is added to your configuration only after the browser sign-in
 succeeds. If you cancel, nothing is added.
@@ -283,8 +301,10 @@ succeeds. If you cancel, nothing is added.
 ### Edit and delete
 
 - **Edit Sign-In…** (sign-in actions menu) changes an SSO sign-in's name,
-  start URL and SSO Region. Renaming keeps its profiles attached. Changing
-  the start URL or the SSO Region requires signing in again.
+  start URL and SSO Region. Renaming keeps its profiles attached and keeps
+  it signed in. Changing the start URL or the SSO Region signs the sign-in
+  out, because the old session does not belong to the new portal. Sign in
+  again afterward.
 - **Remove Sign-In…** removes an SSO sign-in together with the profiles that
   use it. The confirmation lists those profiles.
 - **Edit…** (profile actions menu) changes a profile's name and Region. For
@@ -309,6 +329,9 @@ expires them.
 
 - They change `~/.aws/config` on this Mac only.
 - Each change is written atomically, so the file is never left half written.
+- A `~/.aws/config` that is a symbolic link, as dotfile managers make, is
+  supported. TerminalDB replaces the file the link leads to, in that file's
+  own folder, so the link stays a link.
 - A private backup of the previous file is kept before each change.
   TerminalDB keeps the backups of the most recent 20 edits.
 - Comments, unknown settings and unrelated sections are preserved exactly.
@@ -320,13 +343,12 @@ expires them.
   **Add…**, **Reauthenticate**, **Session Length**, edit or delete. Manage
   sign-ins and profiles on that Mac itself. See
   [Remote tabs](#remote-tabs).
-- **When the configuration is not safely writable.** If the folder of
-  `~/.aws/config` is read-only or not a regular folder, if the file is a link
-  into a folder that is read-only or that other users can change, or if it is
-  a link to a file that does not exist, **Add…** and the edit and delete items
-  are disabled.
-  Their tooltip gives the reason. Signing in, session length and sharing keep
-  working.
+- **When the configuration is not safely writable.** **Add…** and the edit
+  and delete items are disabled, and their tooltip gives the reason, in these
+  cases: the folder of `~/.aws/config` is read-only or not a regular folder,
+  the file is a link into a folder that is read-only or that other users can
+  change, or the file is a link to a file that does not exist. Signing in,
+  session length and sharing keep working.
 - **When a sign-in is defined in a way TerminalDB does not change.** Its menu
   offers **Add Profiles…** only. Edit it in the configuration file.
 
@@ -388,9 +410,13 @@ sign-ins and profiles, and names the Mac.
   **Session Length**, credential export, and choosing sharing Macs are never
   available for a remote Mac.
 
-An execution Mac running an older TerminalDB does not report sign-ins. Its
-profiles are then shown as a flat list, with **Sign In** on the rows that need
-it.
+An execution Mac running an older TerminalDB does not report sign-ins and
+does not check access by itself. Its profiles are then shown as a flat list,
+with **Sign In** on the rows that need it. A row that has not been checked
+reads **Not checked** and offers **Check Access** when you are allowed to
+change that Mac. Otherwise it reads "Not checked · update TerminalDB on"
+followed by that Mac's name. Update TerminalDB there to get sign-ins and
+automatic checks.
 
 ## Offline use and expiry
 

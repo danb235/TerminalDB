@@ -32,8 +32,10 @@ Panel (`AWSAccessPanel.swift`, `AWSProfilePresentationTests.swift`):
   **Reauthenticate** restarts the session with no confirmation when the
   session can restart, and is a plain sign-in otherwise (console sign-ins and
   sessions that cannot restart).
-- A signed-in header shows the time left and "Until about" a time. It turns
-  orange under 30 minutes. A sign-in with no known end shows **Signed in**
+- SSO and console sign-ins share one header style: the name, a kind line
+  ("SSO" and the portal host, or "Console login" and the account and
+  principal), and a one-line state. A signed-in state line shows the time
+  left and "until about" a time. It turns orange under 30 minutes. A sign-in with no known end shows **Signed in**
   and still offers **Reauthenticate**. The estimated end explains itself in
   its tooltip and points to **Session Length**.
 - A collapsed header reports "1 profile needs attention" or a count for
@@ -42,8 +44,10 @@ Panel (`AWSAccessPanel.swift`, `AWSProfilePresentationTests.swift`):
 - Grouped rows never repeat the sign-in prompt. A signed-out profile shows
   **Access until** its issued access ends, or says it is signed out.
 - Rows have no Share button and no Details button. An unshared healthy
-  profile reads **Ready**. The last check time is a tooltip on the status
-  line.
+  profile reads **Ready**. A profile reads **Checking…** while its check is
+  queued or running, and **Checked after sign-in** under a signed-out sign-in.
+  The last check time is a tooltip on the status line. The page description
+  says "Access is checked automatically." without scrolling.
 - **Check Access**, **Copy Profile Name**, **Sign In Without Ending
   Session**, and a local **Sign In Here…** do not appear in any menu.
 - A profile's menu shares with **Share with Approved Macs** and stops with
@@ -62,8 +66,12 @@ Panel (`AWSAccessPanel.swift`, `AWSProfilePresentationTests.swift`):
   advertises management and the viewer has control. A signed-out remote
   sign-in offers **Sign In Here…**, and a signed-in one offers no button. A
   view-only remote Mac offers no remote actions.
-- An execution Mac that publishes no sign-ins keeps the flat profile list
-  with direct **Sign In** and no **Add…**.
+- An execution Mac that publishes no sign-ins (an older TerminalDB) keeps the
+  flat profile list with direct **Sign In** and no **Add…**. An unchecked row
+  there offers **Check Access** when the viewer may change that Mac, and
+  otherwise says to update TerminalDB on that Mac.
+- Long sign-in, profile and role names truncate at the smallest window size
+  without overlapping, and the full text stays in tooltips.
 - A stale or disconnected status disables sign-in, **Add…** and the editor's
   requests.
 - Row, header, disclosure and action column geometry at the supported widths,
@@ -98,7 +106,9 @@ Sheets (`AWSProfileEditorTests.swift`):
   configuration.
 - Adding an SSO sign-in saves it, waits for the browser, and moves on to the
   account and role list. A failed, cancelled, timed-out, or refused sign-in
-  returns to the form with everything typed. A sign-in that is already signed
+  returns to the form with everything typed. A sign-in that fails at once
+  reports the reason within seconds. A cancel that the service refuses offers
+  **Try to Cancel Again** and **Stop Waiting**. A sign-in that is already signed
   in skips the browser.
 - Adding a console sign-in waits for the browser, and a retry after a failure
   signs in to the same profile.
@@ -123,8 +133,11 @@ Configuration (`AWSProfileConfigurationTests.swift`):
   it at another portal does not carry the old token over.
 - `[default]` and `[profile default]`, indented settings, a missing final
   newline, and a missing configuration file are handled.
-- An unsafe configuration (symbolic link, read-only folder) is reported and
-  never written. An edit that would leave an unreadable file is refused whole.
+- A configuration file that is a symbolic link is read and edited through the
+  link, and the link stays a link. A read-only folder, a link into a folder
+  that is read-only or not the user's alone, and a link to a missing file are
+  reported and never written. An edit that would leave an unreadable file is
+  refused whole.
 - The profile limit holds for additions.
 
 Service and status (`SharedAWSService.swift`, `SharedAWSDirectory.swift`,
@@ -135,11 +148,15 @@ Service and status (`SharedAWSService.swift`, `SharedAWSDirectory.swift`,
   test for the session header that never appeared in 0.6.12.
 - Session length defaults to 8 hours for SSO and 12 hours for a console
   sign-in. A session that AWS ends early shortens the length to a measured
-  value. A session that outlives its estimate lengthens it in 15 minute
-  steps. A chosen length from 15 minutes to 90 days is accepted and never
+  value. An end within 15 minutes teaches nothing, and one end at under half
+  the estimate is a one-off unless the next session repeats it. A session that
+  outlives its estimate lengthens it in 15 minute steps. A chosen length from 15 minutes to 90 days is accepted and never
   replaced, and **Automatic** resets it.
 - Restarting ends only the selected SSO session and keeps issued role
   credentials.
+- A sign-in whose token has expired and cannot be renewed shows as signed out
+  from its cache file alone, without waiting for a check. Pointing a signed-in
+  sign-in at another Region or portal signs it out.
 - Access is checked after a sign-in and again when a check is an hour old. A
   fresh result is not repeated, a signed-out sign-in is never checked, and a
   check never shares a profile.
@@ -178,10 +195,15 @@ Footer countdown and menu:
 
 Sign in, reauthenticate, cancel:
 
-8. In **Accounts → AWS**, confirm each sign-in shows its state, "Until about"
-   an end time, and a single **Reauthenticate** button.
-9. Set `company-sso` to signed out. Confirm the header reads **Signed out**
-   in orange with **Sign In**, and that the footer asks for sign-in.
+8. In **Accounts → AWS**, confirm each sign-in shows its name, a kind line
+   ("SSO" with the portal host, or "Console login" with the account and
+   principal), a state line such as "Signed in · 3 h 12 min left · until
+   about 4:34 PM", and a single **Reauthenticate** button. Confirm the page
+   description says access is checked automatically.
+9. Set `company-sso` to signed out. Confirm the state line reads "Signed
+   out" with the time it ended, in orange, with **Sign In**, and that the
+   footer asks for sign-in. Set every sign-in to signed out and confirm the
+   footer reads `AWS · Sign in`.
 10. Click **Sign In**. Confirm the browser opens, the header reads **Signing
     in…**, and the button becomes **Cancel**. Confirm the other sign-in's
     button is disabled meanwhile.
@@ -189,7 +211,7 @@ Sign in, reauthenticate, cancel:
     still-valid access is kept.
 12. Click **Sign In** again and complete the browser sign-in. Confirm the
     header reads **Signed in** with a new end time, and that its profiles
-    move to **Ready** without any further click.
+    move from **Checking…** to **Ready** without any further click.
 13. Click **Reauthenticate** on `company-sso`. Confirm no confirmation sheet
     appears, the status line says the current session is ending, and the
     browser opens. Complete it and confirm a new full-length end time.
@@ -210,7 +232,8 @@ Collapse and expand:
     collapsed, confirm the header shows "1 profile needs attention" in orange.
     Expand it and confirm the profile reads **Access denied** and does not
     offer **Sign In**.
-19. Confirm `my-account` is a single row with no profile count.
+19. Confirm `my-account` has the same header style as `company-sso`, with
+    no profile count.
 
 Session length:
 
@@ -238,8 +261,11 @@ Add an SSO sign-in and pick profiles:
     name that already exists and confirm the sheet says so and blocks
     **Continue**. Enter a new name and an SSO Region, then choose
     **Continue**.
-28. Complete the browser sign-in. Confirm the sheet then lists the fixture
-    accounts and roles loaded from AWS.
+28. Confirm the sheet reads **Complete the Sign-In** while it waits.
+    Complete the browser sign-in. Confirm the sheet then lists the fixture
+    accounts and roles loaded from AWS. With a fixture that returns only part
+    of the list, confirm the sheet says the list is incomplete and offers
+    **Load Again**.
 29. Select two roles. Change one suggested profile name. Confirm the button
     reads **Add 2 Profiles**. Choose it.
 30. Confirm the new sign-in appears in the list with a count of 2 profiles,
@@ -266,7 +292,9 @@ Edit:
     attached.
 37. Share one of its profiles first (step 42), then choose **Edit Sign-In…**
     and change the SSO Region. Confirm the sheet warns that saving stops
-    sharing that profile. Cancel and confirm nothing changed.
+    sharing that profile. Cancel and confirm nothing changed. Repeat and
+    save. Confirm the sign-in then reads signed out and the profile is no
+    longer shared.
 38. Choose **Edit…** for an SSO profile. Change its Region and choose
     **Save**. Change its role for a shared profile and confirm the warning
     before saving.
@@ -312,20 +340,29 @@ Remote Mac restrictions:
     changes. Take control and confirm only the remote sharing and mapping
     actions appear.
 
+50. If a QA Mac with an older TerminalDB is available, open a tab on it and
+    open **Accounts → AWS**. Confirm a flat profile list with no sign-in
+    headers. Confirm an unchecked row offers **Check Access** when you have
+    control, and says to update TerminalDB on that Mac when you do not.
+
 Configuration that is not writable:
 
-50. Quit the QA app, make the fixture AWS configuration folder read-only, and
+51. Quit the QA app, make the fixture AWS configuration folder read-only, and
     reopen. Confirm **Add…** is disabled and its tooltip gives the reason.
     Confirm the edit and delete menu items are disabled with the same reason.
-51. Confirm **Sign In**, **Reauthenticate**, **Session Length**, and sharing
+52. Confirm **Sign In**, **Reauthenticate**, **Session Length**, and sharing
     from the menu still work.
-52. Replace the fixture configuration file with a symbolic link. Confirm the
-    reason names the symbolic link and nothing is written through it.
-53. Restore the fixture. Confirm **Add…** is enabled again.
+53. Restore the folder. Move the fixture configuration file into another
+    folder of your own and leave a symbolic link in its place. Confirm
+    **Add…** is enabled. Add a profile, then confirm the link is still a link
+    and the file it leads to holds the new profile.
+54. Point the link at a file that does not exist. Confirm **Add…** is
+    disabled and the reason says the link leads to a missing file. Restore the
+    fixture and confirm **Add…** is enabled again.
 
 Cleanup:
 
-54. Confirm the current app, paired-device trust, real AWS configuration,
+55. Confirm the current app, paired-device trust, real AWS configuration,
     and approved sharing remain intact. Remove temporary QA apps and helpers.
 
 ## Outcomes

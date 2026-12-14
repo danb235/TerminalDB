@@ -37,8 +37,9 @@ and TerminalDB uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Organize the AWS page of Accounts around sign-ins instead of a flat profile
   list. A sign-in is an IAM Identity Center SSO session with its profiles, or
-  one console sign-in profile. Each shows its state, the time left, and one
-  button: **Sign In**, **Reauthenticate**, or **Cancel**.
+  one console sign-in profile. Every sign-in has the same header: its name,
+  its kind, one line with its state and the time left, and one button:
+  **Sign In**, **Reauthenticate**, or **Cancel**.
 - Collapse an SSO sign-in's profiles under it. Click the profile count to
   show them; the choice is remembered. A collapsed sign-in still reports
   profiles that need attention.
@@ -50,8 +51,18 @@ and TerminalDB uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   session ends. A sign-in that TerminalDB first sees already signed in shows
   no end time until your next sign-in.
 - Lengthen the estimated session length when a session demonstrably outlives
-  it, as well as shortening it when AWS ends a session early. A length you set
-  is never changed.
+  it, as well as shortening it when AWS ends a session early. A session that
+  ends within 15 minutes teaches nothing, and a single end at under half the
+  estimate is treated as a one-off unless it repeats. A length you set is
+  never changed.
+- Show a sign-in as signed out as soon as its cached token has expired and
+  cannot be renewed, without waiting for the next access check.
+- Show `AWS · Sign in` in the footer when no AWS sign-in is signed in.
+- Sign an SSO sign-in out when its start URL or SSO Region is edited, because
+  the old session does not belong to the new portal.
+- Show **Checking…** on a profile while its access check is queued or
+  running, and **Checked after sign-in** under a signed-out sign-in.
+- Title the standalone window **AWS Access on** followed by the Mac's name.
 - Move sharing from a row button to each profile's actions menu, as **Share
   with Approved Macs** and **Stop Sharing…**. The Sharing page is unchanged.
   An unshared working profile reads **Ready**.
@@ -67,7 +78,8 @@ and TerminalDB uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Check Access** and the last checked time in the profile menu. Access is
   checked automatically, and the last check time is in the status line's
-  tooltip.
+  tooltip. **Check Access** remains only as a row button for a Mac running an
+  older TerminalDB, which does not check by itself.
 - The **Share Access** row button. Share from the profile's actions menu.
 - **Copy Profile Name**.
 - **Sign In Here…** for a profile on this Mac. Use **Sign In** or
@@ -80,6 +92,11 @@ and TerminalDB uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Show the AWS SSO session header, with its visible **Sign In** button and end
   time. Since 0.6.12 it never appeared, because the session data was dropped
   before it reached the Accounts pane.
+- Support an `~/.aws/config` that is a symbolic link, as dotfile managers
+  make. TerminalDB reads the file the link leads to and writes edits beside
+  that file, so the link stays a link. Editing is turned off, with the reason,
+  when the link leads into a folder that is read-only or not yours alone, or
+  to a file that does not exist.
 - Recover when a background service fails to start, for example after a macOS
   update, instead of showing **Reconnecting** indefinitely. TerminalDB confirms
   that each service answers, registers a stopped one again, and **Try Now**
