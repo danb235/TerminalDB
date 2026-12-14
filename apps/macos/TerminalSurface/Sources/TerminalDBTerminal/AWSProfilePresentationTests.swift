@@ -40,6 +40,11 @@ enum AWSProfilePresentationTests {
                 let source = state(row(local: true, auth: auth), source: true)
                 try check(source.primaryAction == .ready && source.secondaryAction == nil)
                 try check(source.availabilityText == "Renews automatically" && source.authenticationText == "Shared from This Mac")
+            // Every configured name is listed, the displayed name first.
+            var twin = row(local: true, installed: false)
+            twin.localNames = ["beta", "gamma", "alpha", "alpha"]
+            try check(twin.name == "beta" && twin.configuredNames == ["beta", "alpha", "gamma"])
+            try check(row().configuredNames == [row().name])
             }
         }
         for auth in ["expired", "missing", "unknown", "current"] {
