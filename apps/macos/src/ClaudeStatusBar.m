@@ -268,7 +268,7 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
 @property(nonatomic, strong) NSButton *usageButton;
 @property(nonatomic, copy) NSDictionary *awsStatus;
 @property(nonatomic, copy) NSDictionary *awsFooter;
-// 0 shows the full title, 1 the compact one, 2 the short one. Layout decides.
+// Which of the footer's titles is drawn: 0 is the richest. Layout decides.
 @property(nonatomic) NSInteger awsTitleLevel;
 @property(nonatomic, strong, nullable) NSTimer *awsCountdownTimer;
 @property(nonatomic, weak, nullable) NSWindow *awsObservedWindow;
@@ -526,7 +526,7 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
     }
     NSMenu *menu = [self awsFooterMenu];
     if (self.awsMenuPresenterForTesting) { self.awsMenuPresenterForTesting(menu); return; }
-    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(self.awsButton.frame), NSMaxY(self.awsButton.frame)) inView:self];
+    [menu popUpMenuPositioningItem:nil atLocation:[self awsMenuLocationForMenu:menu] inView:self];
 }
 
 - (NSMenu *)awsFooterMenu {
@@ -595,7 +595,10 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
     NSString *scope = self.accountWorkstationName.length > 0 ? self.accountWorkstationName : @"This Mac";
     NSString *closing = !signIns ? @"Open AWS accounts to manage profiles."
         : self.awsSignInLocal ? @"Click to sign in or manage profiles." : @"Click for details or to manage profiles.";
-    NSString *tooltip = [NSString stringWithFormat:@"AWS profiles on %@. %@%@%@", scope, detail, detail.length > 0 ? @" " : @"", closing];
+    // The service's own summary may already end with the same invitation.
+    if (signIns && self.awsSignInLocal && [detail hasSuffix:@"Click to sign in."]) closing = @"";
+    NSString *tooltip = [[NSString stringWithFormat:@"AWS profiles on %@. %@%@%@", scope, detail, detail.length > 0 ? @" " : @"", closing]
+        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
     self.awsLabel.toolTip = tooltip;
     self.awsButton.toolTip = tooltip;
     // The same menu is available on right-click, like the Claude item.
@@ -606,13 +609,40 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
     [self setNeedsLayout:YES];
 }
 
-// The same statement at three widths: every sign-in, the most pressing one by
-// name, and that one alone.
+// The same statement at several widths, richest first.
+- (NSArray<NSString *> *)awsTitles {
+    NSArray *titles = self.awsFooter[@"titles"];
+    if ([titles isKindOfClass:NSArray.class] && titles.count > 0) {
+        BOOL strings = YES;
+        for (id title in titles) strings &= [title isKindOfClass:NSString.class];
+        if (strings) return titles;
+    }
+    return @[[self.awsFooter[@"title"] isKindOfClass:NSString.class] ? self.awsFooter[@"title"] : @"AWS"];
+}
+
 - (NSString *)awsTitleAtLevel:(NSInteger)level {
-    NSString *title = [self.awsFooter[@"title"] isKindOfClass:NSString.class] ? self.awsFooter[@"title"] : @"AWS";
-    NSString *compact = [self.awsFooter[@"compactTitle"] isKindOfClass:NSString.class] ? self.awsFooter[@"compactTitle"] : title;
-    NSString *brief = [self.awsFooter[@"shortTitle"] isKindOfClass:NSString.class] ? self.awsFooter[@"shortTitle"] : compact;
-    return level <= 0 ? title : level == 1 ? compact : brief;
+    NSArray<NSString *> *titles = [self awsTitles];
+    return titles[(NSUInteger)MIN(MAX(level, 0), (NSInteger)titles.count - 1)];
+}
+
+// The width the AWS item needs to draw a title whole.
+- (CGFloat)awsWidthForTitle:(NSString *)title {
+    return ceil([title sizeWithAttributes:@{NSFontAttributeName: self.awsLabel.font}].width) + 12;
+}
+
+// The richest title that fits the room. TDBAWSFooterPresentation makes the choice.
+- (NSInteger)awsTitleLevelFittingWidth:(CGFloat)available {
+    NSMutableArray<NSNumber *> *widths = [NSMutableArray array];
+    for (NSString *title in [self awsTitles]) [widths addObject:@([self awsWidthForTitle:title])];
+    return [TDBAWSFooterPresentation indexOfTitleWithWidths:widths fitting:available];
+}
+
+// A pop-up from a status item opens upward and leaves the item readable:
+// the menu's bottom edge sits just above the footer, aligned with the item.
+- (NSPoint)awsMenuLocationForMenu:(NSMenu *)menu {
+    CGFloat height = menu.size.height, gap = 2;
+    CGFloat y = self.isFlipped ? NSMinY(self.bounds) - gap - height : NSMaxY(self.bounds) + gap + height;
+    return NSMakePoint(NSMinX(self.awsButton.frame), y);
 }
 
 - (BOOL)awsCountdownVisible {
@@ -1192,30 +1222,33 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
         ? MIN(self.environmentLabel.intrinsicContentSize.width + 6, MAX(0, width - providerMinimum - gap * 2)) : 0;
     CGFloat providerBudget = MAX(0, width - (connectionWidth > 0 ? connectionWidth + gap : 0));
     CGFloat profileWidth = MIN(MAX(72, self.profileLabel.intrinsicContentSize.width + 8), MIN(260, providerBudget * 0.40));
-    // Show as much of the AWS title as fits without truncating: every
-    // sign-in, then the most pressing one by name, then that one alone. Two
-    // countdowns may take more than the usual width, but only while the
-    // directory and usage keep room of their own.
+    // The AWS item draws the richest of its titles that fits whole. It may
+    // use all the room in the bar that its neighbours do not need: usage and
+    // model at the widths they will get, and a readable stretch of directory.
+    BOOL receipt = !self.pasteReceiptLabel.hidden;
+    BOOL showUsage = !receipt && width >= 640;
+    CGFloat usageWanted = showUsage ? (width < 880 ? 64 : MIN(300, self.usageLabel.intrinsicContentSize.width + 8)) : 0;
+    BOOL showModel = !receipt && width >= 1100 && self.modelLabel.stringValue.length > 0;
+    CGFloat modelWanted = showModel ? MIN(180, self.modelLabel.intrinsicContentSize.width + 8) : 0;
+    CGFloat neighbours = (usageWanted > 0 ? usageWanted + gap : 0) + (modelWanted > 0 ? modelWanted + gap : 0) + 120 + gap;
     CGFloat awsRoom = MAX(0, providerBudget - profileWidth - gap);
-    CGFloat awsLimit = MAX(MIN(220, awsRoom), MIN(340, awsRoom - 160));
+    CGFloat awsLimit = MAX(MIN(220, awsRoom), awsRoom - neighbours);
     BOOL narrow = providerBudget < 300;
-    NSDictionary *awsFont = @{NSFontAttributeName: self.awsLabel.font};
-    NSInteger awsLevel = 2;
-    if (!narrow) {
-        for (NSInteger level = 0; level < 2; level++) {
-            if (ceil([[self awsTitleAtLevel:level] sizeWithAttributes:awsFont].width) + 12 <= awsLimit) { awsLevel = level; break; }
-        }
+    BOOL awsSignIns = [self awsFooterItems].count > 0;
+    if (narrow) {
+        profileWidth = MAX(0, (providerBudget - gap) * 0.55);
+        awsLimit = MAX(0, providerBudget - profileWidth - gap);
     }
-    self.awsTitleLevel = awsLevel;
-    NSString *awsShown = [self awsTitleAtLevel:awsLevel];
+    // In a narrow bar the Claude title, which truncates well, lends room.
+    CGFloat lendable = narrow && awsSignIns ? MAX(0, profileWidth - 72) : 0;
+    self.awsTitleLevel = [self awsTitleLevelFittingWidth:awsLimit + lendable];
+    NSString *awsShown = [self awsTitleAtLevel:self.awsTitleLevel];
     if (![self.awsLabel.stringValue isEqualToString:awsShown]) self.awsLabel.stringValue = awsShown;
     CGFloat awsWidth = MIN(MAX(72, self.awsLabel.intrinsicContentSize.width + 8), awsLimit);
     if (narrow) {
-        profileWidth = MAX(0, (providerBudget - gap) * 0.55);
-        awsWidth = MAX(0, providerBudget - profileWidth - gap);
-        // The Claude title truncates well. Lend the countdown what it needs.
-        CGFloat lend = MIN(MAX(0, self.awsLabel.intrinsicContentSize.width + 8 - awsWidth), MAX(0, profileWidth - 72));
-        if ([self awsFooterItems].count > 0) { profileWidth -= lend; awsWidth += lend; }
+        awsWidth = awsLimit;
+        CGFloat lend = MIN(MAX(0, self.awsLabel.intrinsicContentSize.width + 8 - awsWidth), lendable);
+        profileWidth -= lend; awsWidth += lend;
     }
     self.profileLabel.frame = NSMakeRect(inset, 4, profileWidth, height);
     self.profileButton.frame = self.profileLabel.frame;
@@ -1226,8 +1259,6 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
     self.environmentLabel.hidden = connectionWidth <= 0;
     self.environmentLabel.frame = NSMakeRect(right - connectionWidth, 4, connectionWidth, height);
     if (connectionWidth > 0) right -= connectionWidth + gap;
-    BOOL receipt = !self.pasteReceiptLabel.hidden;
-    BOOL showUsage = !receipt && width >= 640;
     CGFloat usageWidth = showUsage ? (width < 880 ? 64 : MIN(300, self.usageLabel.intrinsicContentSize.width + 8)) : 0;
     usageWidth = MIN(usageWidth, MAX(0, right - left - 80));
     self.usageLabel.hidden = usageWidth == 0 || width < 880;
@@ -1238,7 +1269,6 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
     self.usageLabel.frame = NSMakeRect(right - usageWidth, 4, usageWidth, height);
     self.usageButton.frame = self.usageLabel.frame;
     if (usageWidth > 0) right -= usageWidth + gap;
-    BOOL showModel = !receipt && width >= 1100 && self.modelLabel.stringValue.length > 0;
     CGFloat modelWidth = showModel ? MIN(180, self.modelLabel.intrinsicContentSize.width + 8) : 0;
     self.modelLabel.hidden = !showModel;
     self.modelLabel.frame = NSMakeRect(right - modelWidth, 4, modelWidth, height);
@@ -2855,7 +2885,7 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
     NSArray<NSMenuItem *> *rows = presented.itemArray;
     BOOL menu = delegate.awsRequests == requests && rows.count == 8 && bar.awsButton.menu.itemArray.count == 8 &&
         [bar.awsFooter[@"title"] isEqual:@"AWS · console-admin Sign in · guideline-sso 3h 12m"] &&
-        [bar.awsFooter[@"compactTitle"] isEqual:@"AWS · Sign in to console-admin"] && [bar.awsFooter[@"shortTitle"] isEqual:@"AWS · Sign in"] &&
+        [bar.awsFooter[@"compactTitle"] isEqual:@"AWS · console-admin Sign in · +1"] && [bar.awsFooter[@"shortTitle"] isEqual:@"AWS · Sign in · +1"] &&
         [bar.awsLabel.stringValue isEqual:[bar awsTitleAtLevel:bar.awsTitleLevel]] && [bar.awsLabel.textColor isEqual:theme.ansiColors[3]] &&
         [bar.awsButton.accessibilityValue isEqual:@"console-admin, sign-in needed. guideline-sso, 3 hours 12 minutes left"] &&
         [bar.awsButton.toolTip containsString:@"console-admin: signed out."] && [bar.awsButton.toolTip containsString:@"guideline-sso: signed in, 3 h 12 min left"];
@@ -2906,56 +2936,115 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
     if (remote) remote &= [presented.itemArray[5].title isEqual:@"Manage AWS Profiles…"];
     bar.awsSignInLocal = YES; bar.accountWorkstationName = @"This Mac";
 
-    // The title shows both countdowns where they fit, then the soonest by
-    // name, then the soonest alone. It never truncates and never crowds a neighbour.
-    NSString *longName = @"a-remarkably-long-single-sign-on-session-name-for-testing";
+    // The menu opens upward from the footer and never covers the item.
+    [bar applyAWSStatus:snapshot(pair)];
+    [bar setFrameSize:NSMakeSize(960, 30)]; [bar setNeedsLayout:YES]; [bar layoutSubtreeIfNeeded];
+    NSMenu *placed = [bar awsFooterMenu];
+    NSPoint corner = [bar awsMenuLocationForMenu:placed];
+    NSRect menuRect = bar.isFlipped ? NSMakeRect(corner.x, corner.y, placed.size.width, placed.size.height)
+        : NSMakeRect(corner.x, corner.y - placed.size.height, placed.size.width, placed.size.height);
+    BOOL placement = placed.size.height > 40 && !NSIntersectsRect(menuRect, bar.bounds) && !NSIntersectsRect(menuRect, bar.awsLabel.frame) &&
+        fabs(NSMinX(menuRect) - NSMinX(bar.awsButton.frame)) < 0.5 &&
+        (bar.isFlipped ? NSMaxY(menuRect) <= NSMinY(bar.bounds) && NSMaxY(menuRect) >= NSMinY(bar.bounds) - 4
+                       : NSMinY(menuRect) >= NSMaxY(bar.bounds) && NSMinY(menuRect) <= NSMaxY(bar.bounds) + 4);
+
+    // The title is the richest form that fits the room the bar really has.
+    // A form that leaves a sign-in out says so with a count, a name keeps its
+    // time, and nothing is truncated or crowds a neighbour.
+    NSArray<NSNumber *> *widths = @[@320, @360, @430, @640, @900, @960, @1100, @1280, @1335, @1600];
+    BOOL (^laidOut)(CGFloat) = ^BOOL(CGFloat width) {
+        [bar setFrameSize:NSMakeSize(width, 30)]; [bar setNeedsLayout:YES]; [bar layoutSubtreeIfNeeded];
+        BOOL sound = YES;
+        NSArray *labels = @[bar.profileLabel, bar.awsLabel, bar.directoryLabel, bar.modelLabel, bar.environmentLabel, bar.usageLabel];
+        for (NSUInteger i = 0; i < labels.count; i++) {
+            NSView *a = labels[i]; if (a.hidden) continue;
+            sound &= NSMinX(a.frame) >= 0 && NSMaxX(a.frame) <= width && NSWidth(a.frame) >= 0;
+            for (NSUInteger j = i + 1; j < labels.count; j++) {
+                NSView *b = labels[j]; if (!b.hidden) sound &= !NSIntersectsRect(a.frame, b.frame);
+            }
+        }
+        NSArray<NSString *> *titles = [bar awsTitles];
+        sound &= bar.awsTitleLevel >= 0 && bar.awsTitleLevel < (NSInteger)titles.count && [bar.awsLabel.stringValue isEqual:titles[(NSUInteger)bar.awsTitleLevel]];
+        // Whichever title is chosen is drawn whole: a countdown is never cut off.
+        sound &= NSWidth(bar.awsLabel.frame) >= bar.awsLabel.intrinsicContentSize.width;
+        sound &= NSEqualRects(bar.awsButton.frame, bar.awsLabel.frame) && NSWidth(bar.profileButton.frame) >= 60;
+        sound &= !NSIntersectsRect(bar.profileButton.frame, bar.awsButton.frame) && !NSIntersectsRect(bar.awsButton.frame, bar.environmentLabel.frame);
+        // The wider AWS item never takes the directory's room.
+        if (width >= 640) sound &= !bar.directoryLabel.hidden && NSWidth(bar.directoryLabel.frame) >= 80;
+        if (!sound) fprintf(stderr, "AWS footer layout at %.0f: \"%s\" level %ld, item %.0f of %.0f needed, directory %.0f%s\n", width,
+            bar.awsLabel.stringValue.UTF8String, (long)bar.awsTitleLevel, NSWidth(bar.awsLabel.frame), bar.awsLabel.intrinsicContentSize.width,
+            NSWidth(bar.directoryLabel.frame), bar.directoryLabel.hidden ? " hidden" : "");
+        return sound;
+    };
     [bar showDirectory:@"/Projects/a/very/long/project/path" model:@"A long model name"];
     [bar showEnvironment:@"Reconnecting" host:@"Office Mac" detail:@"Check LAN or VPN"];
     BOOL geometry = YES;
-    NSMutableDictionary<NSNumber *, NSNumber *> *levels = [NSMutableDictionary dictionary];
-    for (NSString *name in @[longName, @"guideline-sso"]) {
-        [bar applyAWSStatus:snapshot(@[signIn(name, @"signedIn", 3 * 3600 + 12 * 60), signIn(@"stelao", @"signedIn", 11 * 3600 + 40 * 60)])];
-        NSString *full = [NSString stringWithFormat:@"AWS · %@ 3h 12m · stelao 11h 40m", name];
-        NSString *compact = [NSString stringWithFormat:@"AWS · %@ 3h 12m", name];
-        NSString *brief = @"AWS · 3h 12m";
-        geometry &= [bar.awsFooter[@"title"] isEqual:full] && [bar.awsFooter[@"compactTitle"] isEqual:compact] && [bar.awsFooter[@"shortTitle"] isEqual:brief];
-        for (NSNumber *width in @[@320, @360, @430, @640, @900, @1280, @1600]) {
-            [bar setFrameSize:NSMakeSize(width.doubleValue, 30)]; [bar setNeedsLayout:YES]; [bar layoutSubtreeIfNeeded];
-            NSArray *labels = @[bar.profileLabel, bar.awsLabel, bar.directoryLabel, bar.modelLabel, bar.environmentLabel, bar.usageLabel];
-            for (NSUInteger i = 0; i < labels.count; i++) {
-                NSView *a = labels[i]; if (a.hidden) continue;
-                geometry &= NSMinX(a.frame) >= 0 && NSMaxX(a.frame) <= width.doubleValue && NSWidth(a.frame) >= 0;
-                for (NSUInteger j = i + 1; j < labels.count; j++) {
-                    NSView *b = labels[j]; if (!b.hidden) geometry &= !NSIntersectsRect(a.frame, b.frame);
-                }
-            }
-            NSInteger level = bar.awsTitleLevel;
-            geometry &= [bar.awsLabel.stringValue isEqual:@[full, compact, brief][MIN(MAX(level, 0), 2)]];
-            // Whichever title is chosen is fully readable: a countdown is never cut off.
-            geometry &= NSWidth(bar.awsLabel.frame) >= bar.awsLabel.intrinsicContentSize.width;
-            geometry &= NSEqualRects(bar.awsButton.frame, bar.awsLabel.frame) && NSWidth(bar.profileButton.frame) >= 60;
-            geometry &= !NSIntersectsRect(bar.profileButton.frame, bar.awsButton.frame) && !NSIntersectsRect(bar.awsButton.frame, bar.environmentLabel.frame);
-            // Room for two countdowns is never taken from the directory.
-            if (level == 0) geometry &= !bar.directoryLabel.hidden && NSWidth(bar.directoryLabel.frame) >= 48;
-            // Accessibility describes every sign-in whichever title is drawn.
-            geometry &= [bar.awsButton.accessibilityValue isEqual:[name stringByAppendingString:@", 3 hours 12 minutes left. stelao, 11 hours 40 minutes left"]];
-            if (name == longName) geometry &= level == 2;
-            else levels[width] = @(level);
-        }
+    // Names the failing check, with the width and title it failed at.
+    BOOL (^note)(BOOL, int) = ^BOOL(BOOL passed, int check) {
+        if (!passed) fprintf(stderr, "AWS footer geometry check %d failed at width %.0f showing \"%s\"\n", check, NSWidth(bar.frame), bar.awsLabel.stringValue.UTF8String);
+        return passed;
+    };
+    // A typical pair, beside a connection label.
+    [bar applyAWSStatus:snapshot(@[signIn(@"guideline-sso", @"signedIn", 3 * 3600 + 12 * 60), signIn(@"stelao", @"signedIn", 11 * 3600 + 40 * 60)])];
+    NSArray *pairTitles = @[@"AWS · guideline-sso 3h 12m · stelao 11h 40m", @"AWS · guideline-sso 3h 12m · +1", @"AWS · 3h 12m · +1", @"AWS · 3h 12m"];
+    geometry &= note([[bar awsTitles] isEqual:pairTitles], 1);
+    for (NSNumber *width in widths) {
+        geometry &= note(laidOut(width.doubleValue), 2);
+        if (width.doubleValue <= 320) geometry &= note(bar.awsTitleLevel >= 2, 3);
+        if (width.doubleValue >= 1280) geometry &= note(bar.awsTitleLevel == 0, 4);
+        geometry &= note([bar.awsButton.accessibilityValue isEqual:@"guideline-sso, 3 hours 12 minutes left. stelao, 11 hours 40 minutes left"], 5);
     }
-    // The choice by width for a typical pair: both, then the soonest by name, then the soonest alone.
-    geometry &= [levels[@320] isEqual:@2] && [levels[@640] isEqual:@1] && [levels[@1280] isEqual:@0] && [levels[@1600] isEqual:@0];
-    NSInteger previous = 2;
-    for (NSNumber *width in @[@320, @360, @430, @640, @900, @1280, @1600]) {
-        geometry &= levels[width].integerValue <= previous;
-        previous = levels[width].integerValue;
+    // The pair from visible QA, with no connection label: both countdowns at
+    // every width from 960 up, and a count wherever one is left out.
+    [bar showEnvironment:@"LOCAL" host:nil detail:nil];
+    [bar applyPeerState:@{@"accountId": @"", @"usageState": @{}}];
+    geometry &= note([bar.profileLabel.stringValue isEqual:@"Claude · Choose Account ▾"], 6);
+    [bar applyAWSStatus:snapshot(@[signIn(@"fixture-console", @"signedIn", 11 * 3600 + 49 * 60), signIn(@"fixture-console-2", @"signedIn", 11 * 3600 + 50 * 60)])];
+    for (NSNumber *width in widths) {
+        geometry &= note(laidOut(width.doubleValue), 7);
+        NSString *shown = bar.awsLabel.stringValue;
+        if (width.doubleValue >= 960) geometry &= note([shown isEqual:@"AWS · fixture-console 11h 49m · fixture-console-2 11h 50m"], 8);
+        geometry &= note([shown hasSuffix:@" 11h 50m"] || [shown hasSuffix:@" · +1"] || width.doubleValue < 430, 9);
+        geometry &= note([shown containsString:@"11h 49m"], 10);
     }
+    // Four sign-ins at the minimum window width keep their count.
+    NSArray *four = @[signIn(@"fixture-legacy.awsapps.com", @"signedIn", 7 * 3600 + 56 * 60), signIn(@"company-sso", @"signedIn", 8 * 3600),
+        signIn(@"fixture-console", @"signedIn", 11 * 3600), signIn(@"fixture-console-2", @"signedIn", 12 * 3600)];
+    [bar applyAWSStatus:snapshot(four)];
+    for (NSNumber *width in widths) {
+        geometry &= note(laidOut(width.doubleValue), 11);
+        if (width.doubleValue >= 430) geometry &= note([bar.awsLabel.stringValue hasSuffix:@" 7h 56m · +3"], 12);
+        if (width.doubleValue >= 900) geometry &= note([bar.awsLabel.stringValue isEqual:@"AWS · fixture-legacy.awsapps.com 7h 56m · +3"], 13);
+    }
+    // A very long name is shortened in the middle. Its sign-in stays, with its time.
+    NSString *longName = @"a-remarkably-long-single-sign-on-session-name-for-testing";
+    [bar applyAWSStatus:snapshot(@[signIn(longName, @"signedIn", 3 * 3600 + 12 * 60), signIn(@"stelao", @"signedIn", 11 * 3600 + 40 * 60)])];
+    for (NSNumber *width in widths) {
+        geometry &= note(laidOut(width.doubleValue), 14);
+        NSString *shown = bar.awsLabel.stringValue;
+        geometry &= note([shown containsString:@"3h 12m"], 15);
+        if (width.doubleValue >= 640) geometry &= note([shown hasPrefix:@"AWS · a-rem"] && [shown containsString:@"ting 3h 12m · "], 16);
+        if (width.doubleValue >= 640 && width.doubleValue <= 960) geometry &= note([shown containsString:@"…"], 17);
+        if (width.doubleValue >= 900) geometry &= note([shown hasSuffix:@" · stelao 11h 40m"], 18);
+    }
+    // An ended sign-in at the minimum window width: named, counted, in the attention color.
+    [bar applyAWSStatus:snapshot(@[signIn(@"console-admin", @"signedOut", 0), signIn(@"guideline-sso", @"signedIn", 3 * 3600 + 12 * 60)])];
+    geometry &= laidOut(640) && [bar.awsLabel.textColor isEqual:theme.ansiColors[3]] &&
+        ([bar.awsLabel.stringValue isEqual:@"AWS · console-admin Sign in · guideline-sso 3h 12m"] || [bar.awsLabel.stringValue isEqual:@"AWS · console-admin Sign in · +1"]);
+    geometry &= note(laidOut(1280) && [bar.awsLabel.stringValue isEqual:@"AWS · console-admin Sign in · guideline-sso 3h 12m"], 19);
+    // Nothing signed in: the service's own invitation, said once.
+    NSDictionary *invitation = @{@"state": @"ready", @"stale": @NO, @"catalog": @{@"signIns": @[@{@"id": @"never", @"kind": @"sso", @"name": @"company-sso", @"state": @"signedOut", @"start": @{@"ssoSession": @"company-sso"}}]},
+        @"summary": @{@"title": @"AWS · Sign in", @"detail": @"Not signed in to AWS on this workstation. Click to sign in.", @"state": @"ready", @"readyCount": @0, @"attentionCount": @0, @"configuredCount": @2}};
+    [bar applyAWSStatus:invitation];
+    geometry &= laidOut(640) && [bar.awsLabel.stringValue isEqual:@"AWS · Sign in"] && [bar.awsLabel.textColor isEqual:theme.statusBarActiveForeground] &&
+        [bar.awsButton.toolTip isEqual:@"AWS profiles on This Mac. company-sso: not signed in. Not signed in to AWS on this workstation. Click to sign in."] &&
+        [bar awsFooterMenu].itemArray.count == 5 && [[bar awsFooterMenu].itemArray[2].title isEqual:@"Sign In"];
     // Three sign-ins: the soonest and a count.
     [bar applyAWSStatus:snapshot(@[signIn(@"guideline-sso", @"signedIn", 3 * 3600 + 12 * 60), signIn(@"stelao", @"signedIn", 11 * 3600 + 40 * 60), signIn(@"console-admin", @"signedIn", 0)])];
-    [bar setNeedsLayout:YES]; [bar layoutSubtreeIfNeeded];
-    geometry &= [bar.awsLabel.stringValue isEqual:@"AWS · guideline-sso 3h 12m · +2"] && bar.awsTitleLevel == 0;
+    geometry &= note(laidOut(1600) && [bar.awsLabel.stringValue isEqual:@"AWS · guideline-sso 3h 12m · +2"] && bar.awsTitleLevel == 0, 20);
+    geometry &= placement;
     BOOL result = countdown && timer && fallback && menu && routing && signingIn && remote && geometry;
-    if (!result) fprintf(stderr, "FAIL AWS footer interface checks countdown=%d timer=%d fallback=%d menu=%d routing=%d signingIn=%d remote=%d geometry=%d\n", countdown, timer, fallback, menu, routing, signingIn, remote, geometry);
+    if (!result) fprintf(stderr, "FAIL AWS footer interface checks countdown=%d timer=%d fallback=%d menu=%d routing=%d signingIn=%d remote=%d geometry=%d placement=%d\n", countdown, timer, fallback, menu, routing, signingIn, remote, geometry, placement);
     return result;
 }
 
