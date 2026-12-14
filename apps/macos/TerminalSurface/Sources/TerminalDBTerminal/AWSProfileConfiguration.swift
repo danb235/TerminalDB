@@ -79,6 +79,21 @@ struct AWSSSOSessionCacheStatus: Equatable {
     var hasRefreshToken = false
     var accessTokenCurrent = false
     var modifiedAt: Double?
+    // The cache file belongs to another start URL or Region, as it does
+    // after the sign-in was pointed somewhere else.
+    var mismatched = false
+    // AWS CLI can renew the access token: it holds a refresh token and a
+    // client registration that has not expired.
+    var refreshPossible = false
+    var accessTokenExpiresAt: Double?
+    var registrationExpiresAt: Double?
+    // Usable now, or renewable without the browser.
+    var usable: Bool { readable && (accessTokenCurrent || refreshPossible) }
+    // When it stops being usable, as far as the file alone can tell.
+    var localEnd: Double? {
+        guard readable, let access = accessTokenExpiresAt else { return nil }
+        return refreshPossible ? registrationExpiresAt.map { max(access, $0) } : access
+    }
 }
 
 // One IAM Identity Center sign-in: a named sso-session, or a legacy start
@@ -112,6 +127,9 @@ struct AWSLoginCacheStatus: Equatable {
     var refreshable = false
     var credentialsCurrent = false
     var modifiedAt: Double?
+    var credentialsExpireAt: Double?
+    var usable: Bool { readable && (refreshable || credentialsCurrent) }
+    var localEnd: Double? { readable && !refreshable ? credentialsExpireAt : nil }
 }
 
 // One profile section of ~/.aws/config as TerminalDB sees it. `descriptor`
@@ -163,7 +181,7 @@ final class AWSProfileConfiguration {
     }
 
     func discover() throws -> [AWSProfileDescriptor] {
-        try discover(in: INI(data: read(configURL, missing: true) ?? Data()))
+        try discover(in: INI(data: readConfig(missing: true) ?? Data()))
     }
     private func discover(in document: INI) throws -> [AWSProfileDescriptor] {
         var result: [AWSProfileDescriptor] = []
@@ -184,7 +202,7 @@ final class AWSProfileConfiguration {
     // Every profile section, including ones TerminalDB does not manage, so
     // callers can detect name collisions and what still uses an sso-session.
     func configuredProfiles() throws -> [AWSConfiguredProfile] {
-        let document = try INI(data: read(configURL, missing: true) ?? Data())
+        let document = try INI(data: readConfig(missing: true) ?? Data())
         return try document.sections.compactMap { section in
             guard let name = section.profileName, document.profile(name)?.range == section.range else { return nil }
             return AWSConfiguredProfile(name: name, descriptor: try descriptor(name: name, fields: section.fields, document: document),
@@ -195,7 +213,7 @@ final class AWSProfileConfiguration {
 
     // Named sso-session sections that are complete and safe to sign in to.
     func ssoSessions() throws -> [AWSSSOSessionReference] {
-        try Self.ssoSessions(in: INI(data: read(configURL, missing: true) ?? Data()))
+        try Self.ssoSessions(in: INI(data: readConfig(missing: true) ?? Data()))
     }
     private static func ssoSessions(in document: INI) -> [AWSSSOSessionReference] {
         document.sections.compactMap { section in
@@ -207,7 +225,7 @@ final class AWSProfileConfiguration {
     }
 
     func configuredNames() throws -> [String] {
-        let document = try INI(data: read(configURL, missing: true) ?? Data())
+        let document = try INI(data: readConfig(missing: true) ?? Data())
         let names = document.sections.compactMap(\.profileName)
         guard names.count <= 1024 else { throw PeerFailure("Too many AWS profile names are configured.") }
         return Array(Set(names)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
@@ -247,7 +265,7 @@ final class AWSProfileConfiguration {
     func resolvedSSOSessionName(for profile: AWSProfileDescriptor) throws -> String? {
         try profile.validate()
         guard profile.kind == "sso" else { return nil }
-        let document = try INI(data: read(configURL, missing: true) ?? Data())
+        let document = try INI(data: readConfig(missing: true) ?? Data())
         func matches(_ section: INI.Section) -> Bool {
             section.fields["sso_start_url"] == profile.ssoStartURL && section.fields["sso_region"] == profile.ssoRegion
         }
@@ -341,11 +359,16 @@ final class AWSProfileConfiguration {
                 status.modifiedAt = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000
             }
             let metadata = try JSONDecoder().decode(SSOCacheMetadata.self, from: bytes)
-            guard metadata.startURL == session.startURL, metadata.region == session.region else { return status }
+            guard metadata.startURL == session.startURL, metadata.region == session.region else { status.mismatched = true; return status }
             status.readable = true
             status.hasRefreshToken = metadata.hasRefreshToken
-            if metadata.hasAccessToken, let expiry = Self.ssoDate(metadata.expiresAt), expiry.timeIntervalSince1970.isFinite {
-                status.accessTokenCurrent = expiry > now
+            if let expiry = Self.ssoDate(metadata.expiresAt), expiry.timeIntervalSince1970.isFinite {
+                status.accessTokenExpiresAt = expiry.timeIntervalSince1970
+                status.accessTokenCurrent = metadata.hasAccessToken && expiry > now
+            }
+            if let registration = Self.ssoDate(metadata.registrationExpiresAt), registration.timeIntervalSince1970.isFinite {
+                status.registrationExpiresAt = registration.timeIntervalSince1970
+                status.refreshPossible = metadata.hasRefreshToken && metadata.hasClient && registration > now
             }
         } catch { /* An unreadable or unsafe cache reports only its presence. */ }
         return status
@@ -425,7 +448,9 @@ final class AWSProfileConfiguration {
             guard metadata.accountID.isEmpty || metadata.accountID == profile.accountID else { return status }
             status.readable = true
             status.refreshable = metadata.refreshable
-            if let expiry = Self.ssoDate(metadata.expiresAt), expiry.timeIntervalSince1970.isFinite { status.credentialsCurrent = expiry > now }
+            if let expiry = Self.ssoDate(metadata.expiresAt), expiry.timeIntervalSince1970.isFinite {
+                status.credentialsCurrent = expiry > now; status.credentialsExpireAt = expiry.timeIntervalSince1970
+            }
         } catch { /* An unreadable or unsafe cache reports only its presence. */ }
         return status
     }
@@ -594,7 +619,9 @@ final class AWSProfileConfiguration {
         var expiresAt: String
         var hasAccessToken: Bool
         var hasRefreshToken: Bool
-        enum CodingKeys: String, CodingKey { case startUrl, region, expiresAt, accessToken, refreshToken }
+        var hasClient: Bool
+        var registrationExpiresAt: String
+        enum CodingKeys: String, CodingKey { case startUrl, region, expiresAt, accessToken, refreshToken, clientId, clientSecret, registrationExpiresAt }
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             startURL = try fields.decode(String.self, forKey: .startUrl)
@@ -602,6 +629,8 @@ final class AWSProfileConfiguration {
             expiresAt = try fields.decode(String.self, forKey: .expiresAt)
             hasAccessToken = !(try fields.decodeIfPresent(String.self, forKey: .accessToken) ?? "").isEmpty
             hasRefreshToken = !(try fields.decodeIfPresent(String.self, forKey: .refreshToken) ?? "").isEmpty
+            hasClient = !((try? fields.decodeIfPresent(String.self, forKey: .clientId)) ?? "").isEmpty && !((try? fields.decodeIfPresent(String.self, forKey: .clientSecret)) ?? "").isEmpty
+            registrationExpiresAt = ((try? fields.decodeIfPresent(String.self, forKey: .registrationExpiresAt)) ?? nil) ?? ""
         }
     }
     private static func ssoDate(_ text: String) -> Date? {
@@ -636,7 +665,7 @@ final class AWSProfileConfiguration {
         guard AWSProfileDescriptor.validName(targetName), launcherPath.hasPrefix("/"), launcherPath.utf8.count <= 4096,
               !launcherPath.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { throw PeerFailure("Choose a valid AWS profile name and installed credential helper.") }
         return try locked {
-            let bytes = try self.read(self.configURL, missing: true) ?? Data()
+            let bytes = try self.readConfig(missing: true) ?? Data()
             let document = try INI(data: bytes)
             let section = document.profile(targetName)
             let existing = try self.installations().first { $0.targetName == targetName }
@@ -681,8 +710,8 @@ final class AWSProfileConfiguration {
             // interrupted, restore refuses to overwrite an unexpected profile.
             try self.atomicWrite(try JSONEncoder().encode(record), to: recordURL, mode: 0o600)
             do {
-                guard try self.read(self.configURL, missing: true) ?? Data() == bytes else { throw PeerFailure("The AWS configuration changed while preparing this profile. Try again; your edits were kept.") }
-                try self.atomicWrite(updated, to: self.configURL, mode: self.fileMode(self.configURL))
+                guard try self.readConfig(missing: true) ?? Data() == bytes else { throw PeerFailure("The AWS configuration changed while preparing this profile. Try again; your edits were kept.") }
+                try self.writeConfig(updated, created: false)
             }
             catch { try? FileManager.default.removeItem(at: recordURL); throw error }
             return record
@@ -694,13 +723,13 @@ final class AWSProfileConfiguration {
         guard installation.configurationPath == configURL.path, AWSProfileDescriptor.validName(installation.targetName) else { throw PeerFailure("The AWS profile recovery record belongs to another configuration.") }
         try locked {
             guard let stored = try self.installations().first(where: { $0.targetName == installation.targetName }), stored == installation else { throw PeerFailure("The AWS profile recovery record changed. Review its backup before continuing.") }
-            let bytes = try self.read(self.configURL, missing: false) ?? Data()
+            let bytes = try self.readConfig(missing: false) ?? Data()
             let document = try INI(data: bytes)
             guard let current = document.profile(installation.targetName), AWSProfileDescriptor.hash(Data(current.raw.utf8)) == installation.installedProfileHash else {
                 throw PeerFailure("That AWS profile was edited outside TerminalDB. Your changes were kept; restore it manually from the private backup.")
             }
-            guard try self.read(self.configURL, missing: false) == bytes else { throw PeerFailure("The AWS configuration changed during restoration. Your edits were kept.") }
-            try self.atomicWrite(document.replacing(current, with: installation.originalProfile ?? "", removingAppendedSeparator: installation.appendedSeparator), to: self.configURL, mode: self.fileMode(self.configURL))
+            guard try self.readConfig(missing: false) == bytes else { throw PeerFailure("The AWS configuration changed during restoration. Your edits were kept.") }
+            try self.writeConfig(document.replacing(current, with: installation.originalProfile ?? "", removingAppendedSeparator: installation.appendedSeparator), created: false)
             try FileManager.default.removeItem(at: self.installationURL(installation.targetName))
         }
     }
@@ -717,12 +746,13 @@ final class AWSProfileConfiguration {
     func editability() -> (writable: Bool, issue: String) {
         let parent = configURL.deletingLastPathComponent()
         var st = stat()
-        if lstat(configURL.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK {
-            return (false, "The AWS configuration file is a symbolic link, so TerminalDB will not change it. Edit the file it points to instead.")
-        }
         do {
-            _ = try INI(data: read(configURL, missing: true) ?? Data())
+            _ = try INI(data: readConfig(missing: true) ?? Data())
             _ = try installations()
+            let place = location()
+            if place.dangling {
+                return (false, "The AWS configuration file is a link to a file that does not exist, so TerminalDB cannot change it.")
+            }
             if FileManager.default.fileExists(atPath: parent.path) {
                 try directory(parent, create: false)
                 guard access(parent.path, W_OK) == 0 else {
@@ -737,6 +767,23 @@ final class AWSProfileConfiguration {
             } else if lstat(parent.path, &st) == 0 {
                 // A dangling link or other non-directory where ~/.aws belongs.
                 return (false, "The AWS configuration folder is not a regular folder, so TerminalDB will not change it.")
+            }
+            if place.linked {
+                // An edit replaces the file the link points to, in its own
+                // folder, so the link itself is never touched.
+                let folder = place.url.deletingLastPathComponent()
+                guard (try? directory(folder, create: false)) != nil else {
+                    return (false, "The AWS configuration file is a link into a folder that is not yours alone, so TerminalDB will not change it. Edit the file it points to instead.")
+                }
+                guard access(folder.path, W_OK) == 0 else {
+                    return (false, "The AWS configuration file is a link into a read-only folder, so TerminalDB cannot save changes to it.")
+                }
+            }
+            // Each edit first keeps a private copy of the previous file.
+            for folder in [root, root.appendingPathComponent("backups")] where lstat(folder.path, &st) == 0 {
+                guard (try? directory(folder, create: false, privateMode: true)) != nil, access(folder.path, W_OK) == 0 else {
+                    return (false, "TerminalDB cannot keep a private copy of the AWS configuration before changing it, so it will not change it.")
+                }
             }
             return (true, "")
         } catch {
@@ -985,7 +1032,7 @@ final class AWSProfileConfiguration {
     // will succeed before they change anything else on its behalf.
     @discardableResult private func mutate<T>(commit: Bool = true, _ edit: (inout Editor) throws -> T) throws -> T {
         try locked {
-            let existing = try self.read(self.configURL, missing: true)
+            let existing = try self.readConfig(missing: true)
             let bytes = existing ?? Data()
             var editor = Editor(document: try INI(data: bytes))
             let result = try edit(&editor)
@@ -995,8 +1042,8 @@ final class AWSProfileConfiguration {
             guard try self.discover(in: editor.document).count <= Self.maximumProfiles else { throw PeerFailure("Too many AWS profiles are configured.") }
             guard commit else { return result }
             if existing != nil { try self.backupBeforeEdit(bytes) }
-            guard try self.read(self.configURL, missing: true) == existing else { throw PeerFailure("The AWS configuration changed while saving. Try again; your edits were kept.") }
-            try self.atomicWrite(updated, to: self.configURL, mode: existing == nil ? 0o600 : self.fileMode(self.configURL))
+            guard try self.readConfig(missing: true) == existing else { throw PeerFailure("The AWS configuration changed while saving. Try again; your edits were kept.") }
+            try self.writeConfig(updated, created: existing == nil)
             return result
         }
     }
@@ -1253,6 +1300,43 @@ final class AWSProfileConfiguration {
         }
     }
 
+    // Where the configuration really is. Like AWS CLI, which opens the path
+    // and so follows a link, a linked ~/.aws/config (as dotfile managers
+    // make) means the file it leads to. The link itself is never replaced.
+    private struct ConfigLocation {
+        var url: URL
+        var linked = false
+        var dangling = false
+    }
+    private func location() -> ConfigLocation {
+        var st = stat()
+        guard lstat(configURL.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK else { return ConfigLocation(url: configURL) }
+        guard let resolved = realpath(configURL.path, nil) else { return ConfigLocation(url: configURL, linked: true, dangling: true) }
+        defer { free(resolved) }
+        return ConfigLocation(url: URL(fileURLWithPath: String(cString: resolved)), linked: true)
+    }
+    // A linked target is opened by its resolved path, never through a link,
+    // and what was opened is then checked: a regular file of this user that
+    // no one else can write and that has no other name. The folder it is in
+    // matters only for writing. A link to nothing is no configuration.
+    private func readConfig(missing: Bool) throws -> Data? {
+        let place = location()
+        guard place.linked else { return try read(configURL, missing: missing) }
+        try directory(configURL.deletingLastPathComponent(), create: false)
+        guard !place.dangling else {
+            if missing { return nil }
+            throw PeerFailure("The AWS configuration file is a link to a file that does not exist.")
+        }
+        return try read(place.url, missing: missing, checkingFolder: false)
+    }
+    // Replaces the configuration atomically, beside the file a link leads to.
+    var failsWritesForTesting = false
+    private func writeConfig(_ data: Data, created: Bool) throws {
+        let place = location()
+        guard !place.dangling, !failsWritesForTesting else { throw PeerFailure("The AWS configuration could not be saved.") }
+        try atomicWrite(data, to: place.url, mode: created ? 0o600 : fileMode(place.url))
+    }
+
     private func directory(_ url: URL, create: Bool, privateMode: Bool = false) throws {
         if create && !FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -1266,12 +1350,17 @@ final class AWSProfileConfiguration {
         let fd = Darwin.open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw PeerFailure("The AWS configuration directory could not be opened safely.") }; return fd
     }
-    private func read(_ url: URL, missing: Bool, maximumBytes: Int = AWSProfileConfiguration.maximumBytes) throws -> Data? {
-        if missing && !FileManager.default.fileExists(atPath: url.deletingLastPathComponent().path) { return nil }
-        let dir = try directoryFD(url.deletingLastPathComponent()); defer { Darwin.close(dir) }
-        let fd = openat(dir, url.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    private func read(_ url: URL, missing: Bool, maximumBytes: Int = AWSProfileConfiguration.maximumBytes, checkingFolder: Bool = true) throws -> Data? {
+        let fd: Int32
+        if checkingFolder {
+            if missing && !FileManager.default.fileExists(atPath: url.deletingLastPathComponent().path) { return nil }
+            let dir = try directoryFD(url.deletingLastPathComponent()); defer { Darwin.close(dir) }
+            fd = openat(dir, url.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        } else {
+            fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        }
         if fd < 0 && errno == ENOENT && missing { return nil }
-        guard fd >= 0 else { throw PeerFailure("The AWS configuration could not be read safely. Symbolic links are not supported.") }
+        guard fd >= 0 else { throw PeerFailure("The AWS configuration could not be read safely.") }
         defer { Darwin.close(fd) }
         var st = stat()
         guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == getuid(), st.st_nlink == 1, st.st_mode & 0o022 == 0, st.st_size <= maximumBytes else { throw PeerFailure("The AWS configuration is not a supported regular file.") }

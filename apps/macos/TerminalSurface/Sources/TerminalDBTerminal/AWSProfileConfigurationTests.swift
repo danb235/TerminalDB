@@ -271,10 +271,19 @@ enum AWSProfileConfigurationTests {
         try FileManager.default.removeItem(at: config)
         let target = base.appendingPathComponent("symlink-target")
         try Data(original.utf8).write(to: target)
+        try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: target.path)
         try FileManager.default.createSymbolicLink(at: config, withDestinationURL: target)
-        try check(rejected { _ = try managed.discover() })
-        try check(rejected { _ = try managed.install(source, targetName: "workspace-shared", launcherPath: helper) })
-        try check(try String(contentsOf: target, encoding: .utf8) == original)
+        // A linked configuration is the file the link leads to, as it is
+        // for AWS CLI. A managed mapping is written to that file, beside
+        // it, and the link stays a link.
+        try check(try managed.discover().contains(source))
+        let throughLink = try managed.install(source, targetName: "linked-shared", launcherPath: helper)
+        try check(try FileManager.default.destinationOfSymbolicLink(atPath: config.path) == target.path)
+        try check(try String(contentsOf: target, encoding: .utf8).contains("[profile linked-shared]") && (try String(contentsOf: target, encoding: .utf8)).contains("credential_process"))
+        try check((try FileManager.default.attributesOfItem(atPath: target.path)[.posixPermissions] as? NSNumber)?.intValue == 0o640)
+        try managed.restore(throughLink)
+        try check(try String(contentsOf: target, encoding: .utf8) == original && (try FileManager.default.destinationOfSymbolicLink(atPath: config.path)) == target.path)
+        try check(try FileManager.default.contentsOfDirectory(atPath: base.path).filter { $0.hasPrefix(".terminaldb-") && $0 != ".terminaldb-aws-config.lock" }.isEmpty)
         // An imported shared profile is usable but does not claim that this Mac
         // holds a source login. Appending/removing it preserves missing EOF EOL.
         let receiverRoot = base.appendingPathComponent("receiver")
@@ -585,19 +594,101 @@ enum AWSProfileConfigurationTests {
         try empty.createSSOSession(work)
         try check(try String(contentsOf: freshConfig, encoding: .utf8).hasPrefix("[default]\nregion = us-west-2\n\n[sso-session work-session]\n"))
 
-        // An unsafe configuration is reported and never written.
+        // A linked configuration, as dotfile managers make. It is read and
+        // edited as the file the link leads to, and the link is left alone.
         let unsafe = base.appendingPathComponent("unsafe-home/.aws")
         try files.createDirectory(at: unsafe, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let target = base.appendingPathComponent("unsafe-target")
-        try Data(original.utf8).write(to: target)
+        let dotfiles = base.appendingPathComponent("dotfiles/aws")
+        try files.createDirectory(at: dotfiles, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let target = dotfiles.appendingPathComponent("config")
+        func resetTarget(mode: Int = 0o600) throws {
+            try? files.removeItem(at: target)
+            try Data(original.utf8).write(to: target)
+            try files.setAttributes([.posixPermissions: mode], ofItemAtPath: target.path)
+        }
+        try resetTarget(mode: 0o644)
         let linkedConfig = unsafe.appendingPathComponent("config")
         try files.createSymbolicLink(at: linkedConfig, withDestinationURL: target)
         let linked = AWSProfileConfiguration(configURL: linkedConfig, root: base.appendingPathComponent("unsafe-managed"), ssoCacheURL: cache, loginCacheURL: loginCache)
-        try check(!linked.editability().writable && linked.editability().issue.contains("symbolic link"))
-        try check(rejected { try linked.createSSOSession(added) })
-        try check(rejected { _ = try linked.addSSOProfiles([AWSNewSSOProfile(name: "x", accountID: "111111111111", roleName: "Admin", region: "")], session: work) })
-        try check(rejected { try linked.remove(profiles: ["workspace"]) })
-        try check(try Data(contentsOf: target) == Data(original.utf8) && (try files.destinationOfSymbolicLink(atPath: linkedConfig.path)) == target.path)
+        let plainHome = base.appendingPathComponent("plain-home/.aws")
+        try files.createDirectory(at: plainHome, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try Data(original.utf8).write(to: plainHome.appendingPathComponent("config"))
+        let reference = AWSProfileConfiguration(configURL: plainHome.appendingPathComponent("config"), root: base.appendingPathComponent("plain-managed"), ssoCacheURL: cache, loginCacheURL: loginCache)
+        try check(try !reference.discover().isEmpty)
+        func linkIntact(_ destination: String) -> Bool { (try? files.destinationOfSymbolicLink(atPath: linkedConfig.path)) == destination }
+        func untouched() -> Bool { (try? Data(contentsOf: target)) == Data(original.utf8) }
+        try check(linked.editability().writable && linked.editability().issue.isEmpty)
+        try check(try linked.discover() == reference.discover() && linked.configuredNames() == reference.configuredNames())
+        try linked.createSSOSession(added)
+        try check(linkIntact(target.path) && (try String(contentsOf: target, encoding: .utf8)) == withSession)
+        try check((try files.attributesOfItem(atPath: target.path)[.posixPermissions] as? NSNumber)?.intValue == 0o644)
+        try check(try files.contentsOfDirectory(atPath: dotfiles.path) == ["config"] && files.contentsOfDirectory(atPath: unsafe.path).sorted() == [".terminaldb-aws-config.lock", "config"])
+        try check(try files.contentsOfDirectory(atPath: base.appendingPathComponent("unsafe-managed/backups").path).count == 1)
+        _ = try linked.addSSOProfiles([AWSNewSSOProfile(name: "through link", accountID: "111111111111", roleName: "Admin", region: "")], session: added)
+        try linked.remove(profiles: ["through link"], ssoSession: "second team")
+        try check(linkIntact(target.path) && (try String(contentsOf: target, encoding: .utf8)) == original)
+        // A relative link, and a link to a link, lead to the same file.
+        try files.removeItem(at: linkedConfig)
+        try files.createSymbolicLink(atPath: linkedConfig.path, withDestinationPath: "../../dotfiles/aws/config")
+        try check(try linked.discover() == reference.discover() && linked.editability().writable)
+        try linked.createSSOSession(added)
+        try check(linkIntact("../../dotfiles/aws/config") && (try String(contentsOf: target, encoding: .utf8)).contains("[sso-session second team]"))
+        try resetTarget()
+        let hop = base.appendingPathComponent("unsafe-home/hop")
+        try files.createSymbolicLink(at: hop, withDestinationURL: target)
+        try files.removeItem(at: linkedConfig)
+        try files.createSymbolicLink(at: linkedConfig, withDestinationURL: hop)
+        try check(try linked.discover() == reference.discover() && linked.editability().writable)
+        try linked.createSSOSession(added)
+        try check(linkIntact(hop.path) && (try files.destinationOfSymbolicLink(atPath: hop.path)) == target.path && (try String(contentsOf: target, encoding: .utf8)).contains("[sso-session second team]"))
+        try files.removeItem(at: linkedConfig)
+        try files.createSymbolicLink(at: linkedConfig, withDestinationURL: target)
+        try resetTarget()
+        // The folder the file is in decides only whether it can be edited.
+        // Reading still works, and the reason is reported, not thrown.
+        for (mode, reason) in [(0o770, "not yours alone"), (0o500, "read-only")] {
+            try files.setAttributes([.posixPermissions: mode], ofItemAtPath: dotfiles.path)
+            try check(try linked.discover() == reference.discover() && linked.ssoSessions().count == 1)
+            try check(!linked.editability().writable && linked.editability().issue.contains(reason) && !linked.editability().issue.contains(dotfiles.path))
+            try check(rejected { try linked.createSSOSession(added) } && rejected { try linked.remove(profiles: ["workspace"]) })
+            try check(rejected { _ = try linked.addSSOProfiles([AWSNewSSOProfile(name: "x", accountID: "111111111111", roleName: "Admin", region: "")], session: work) })
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dotfiles.path)
+            try check(untouched() && linkIntact(target.path) && (try files.contentsOfDirectory(atPath: dotfiles.path)) == ["config"])
+        }
+        try check(linked.editability().writable)
+        // What the link leads to must still be this user's own regular
+        // file that nobody else can write and that has no other name.
+        try resetTarget(mode: 0o664)
+        try check(rejected { _ = try linked.discover() } && !linked.editability().writable && !linked.editability().issue.isEmpty && rejected { try linked.createSSOSession(added) } && untouched())
+        try resetTarget(mode: 0o606)
+        try check(rejected { _ = try linked.discover() } && !linked.editability().writable)
+        try resetTarget()
+        let otherName = dotfiles.appendingPathComponent("other-name")
+        try files.linkItem(at: target, to: otherName)
+        try check(rejected { _ = try linked.discover() } && !linked.editability().writable && rejected { try linked.createSSOSession(added) } && untouched())
+        try files.removeItem(at: otherName)
+        try check(try linked.discover() == reference.discover() && linked.editability().writable)
+        for foreign in ["/etc/hosts", "/dev/null", dotfiles.path] {
+            try files.removeItem(at: linkedConfig)
+            try files.createSymbolicLink(atPath: linkedConfig.path, withDestinationPath: foreign)
+            try check(rejected { _ = try linked.discover() } && !linked.editability().writable && !linked.editability().issue.isEmpty)
+            try check(rejected { try linked.createSSOSession(added) } && linkIntact(foreign))
+        }
+        try check(untouched())
+        // A link to nothing is no configuration, as for AWS CLI. It is not
+        // replaced by a file.
+        try files.removeItem(at: linkedConfig)
+        try files.createSymbolicLink(atPath: linkedConfig.path, withDestinationPath: dotfiles.appendingPathComponent("gone").path)
+        try check(try linked.discover().isEmpty && linked.ssoSessions().isEmpty)
+        try check(!linked.editability().writable && linked.editability().issue.contains("does not exist"))
+        try check(rejected { try linked.createSSOSession(added) } && linkIntact(dotfiles.appendingPathComponent("gone").path) && !files.fileExists(atPath: dotfiles.appendingPathComponent("gone").path))
+        // The private folder for the copy kept before each edit must be usable.
+        try files.removeItem(at: linkedConfig)
+        try files.createSymbolicLink(at: linkedConfig, withDestinationURL: target)
+        try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: base.appendingPathComponent("unsafe-managed/backups").path)
+        try check(!linked.editability().writable && linked.editability().issue.contains("private copy") && (try linked.discover()) == reference.discover())
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: base.appendingPathComponent("unsafe-managed/backups").path)
+        try check(linked.editability().writable && untouched())
         try files.removeItem(at: linkedConfig)
         try Data(original.utf8).write(to: linkedConfig)
         try files.setAttributes([.posixPermissions: 0o666], ofItemAtPath: linkedConfig.path)
