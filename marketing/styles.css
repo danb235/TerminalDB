@@ -96,6 +96,7 @@ figcaption { padding: 12px 4px 2px; color: var(--muted); font-size: 11px; }
 .profile-example { margin: 8px 24px 0; }
 .profile-example > div { display: flex; align-items: center; gap: 12px; padding-block: 20px; border-bottom: 1px solid var(--border); }
 .profile-icon { font-size: 24px; color: var(--accent); }
+.profile-example > .profile-member { padding-block: 12px; padding-left: 36px; }
 .profile-example p { min-width: 0; flex: 1; }
 .profile-example strong { display: block; color: var(--text); font-weight: 500; font-size: 14px; overflow-wrap: anywhere; }
 .profile-example p span { display: block; font-size: 11px; margin-top: 3px; }

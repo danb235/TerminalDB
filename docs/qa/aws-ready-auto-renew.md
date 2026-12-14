@@ -44,8 +44,8 @@ headers, the footer countdown and the management sheets are covered by
    was last checked. Verify the row names its source only when access is
    shared from or received by this Mac, and that no row shows a credential
    expiry while its sign-in is signed in.
-3. Complete a synthetic sign-in. Verify its profiles move from Not checked
-   yet to Ready without any click and without another browser sign-in.
+3. Complete a synthetic sign-in. Verify its profiles move from Checking… to
+   Ready without any click and without another browser sign-in.
 4. In synthetic scenarios, exercise silent renewal, required authentication,
    a connection failure, and denied access. Only the authentication-required
    scenario offers Sign In as the necessary recovery.
