@@ -4,6 +4,14 @@ Use only synthetic accounts for screenshots and recordings. Do not capture
 browser authorization codes, device fingerprints, credentials, or real terminal
 contents. Keep automated results and visible outcomes separate.
 
+The plans below describe the current interface. Sign In, Reauthenticate and
+Cancel are on each sign-in's header, sharing is in a profile's actions menu,
+and access is checked automatically. The evidence sections further down were
+recorded on earlier builds and name controls that no longer exist (a Share
+Access row button, Profile Details, Sign In Again, and Sign In Here on a
+local profile). The full plan for the sign-in interface is
+[AWS sign-ins QA](qa/aws-session-ux.md).
+
 ## Automated regression plan
 
 - One named SSO session serves two account/role profiles; a third profile has a
@@ -19,18 +27,19 @@ contents. Keep automated results and visible outcomes separate.
   unrelated sessions stay isolated.
 - Expired, missing, malformed, wrong-portal, unsafe, and oversized cache files
   cannot appear as a current SSO sign-in. Catalogs contain metadata only.
-- Cached access with expired SSO has a visible Sign In action and independent
-  expiry text; signing-in state applies to all affected profile rows. Validate
-  native layout at normal and narrow panel sizes.
+- Cached access with expired SSO has a visible Sign In button on the sign-in's
+  header and Access until text on its profile rows; signing-in state applies to
+  the whole sign-in. Validate native layout at normal and narrow panel sizes.
 
 ## Visible native plan
 
-1. Open TerminalDB > AWS Access. Confirm an expired shared session is labelled
-   for renewal even if one profile has usable cached access. Sign In is directly
-   available; the cached access expiry remains clear.
-2. Click Sign In beside either sibling profile. Confirm the official browser
-   login opens and related rows show sign-in progress. Cancel one attempt and
-   confirm the renewal warning and cached access remain.
+1. Open Accounts → AWS. Confirm an ended SSO sign-in reads Signed out even if
+   one profile has usable cached access. Sign In is directly available on the
+   sign-in's header; expand the sign-in and confirm the cached access expiry
+   remains clear on the profile row.
+2. Click Sign In on the sign-in's header. Confirm the official browser login
+   opens and the header shows Signing in… with Cancel. Cancel one attempt and
+   confirm the Signed out state and cached access remain.
 3. Complete one browser sign-in through the normal controls. Confirm related
    profiles reflect the renewed session, unrelated sessions retain their state,
    and unselected profiles remain unshared.
@@ -98,22 +107,24 @@ Automated plan:
 
 Visible plan:
 
-1. On a sender with a valid existing AWS login, open **AWS Access → Profiles**.
-   Confirm **Share Access** is directly visible and publishes the chosen role
-   through the normal button without another browser sign-in.
-2. Open **Sharing** on both paired Macs and enable AWS sharing. Verify that
+1. On a sender with a valid existing AWS login, open **Accounts → AWS** and
+   expand the sign-in. Open the profile's actions menu and choose **Share with
+   Approved Macs**. Confirm it publishes the chosen role without another
+   browser sign-in, and that no profile row has a share button.
+2. Open **Sharing…** on both paired Macs and enable AWS sharing. Verify that
    pairing or Claude sharing alone does not enable AWS transfers.
 3. On the receiving Mac, choose **Use on This Mac** for a shared profile whose
    suggested name is unused. Confirm it imports with one click and no redundant
    name form. For an occupied name, verify the alias or migration confirmation
    before any local profile changes.
-4. Confirm a usable receiving profile says **Ready on This Mac**, identifies its
-   providing Mac with **From …**, and shows the shared credential expiry. An
-   expired local SSO cache, including one belonging to an original native
-   profile, does not replace this status with a mandatory local login warning.
-5. Use **Sync Now** through the normal controls. Confirm **Sign In Here** is
-   available as an optional local login and distinguish it from requesting
-   renewed shared access.
+4. Confirm a usable receiving profile says **Ready** and identifies its
+   providing Mac with **From …**. An expired local SSO cache, including one
+   belonging to an original native profile, does not replace this status with a
+   mandatory local login warning, and its actions menu offers no sign-in.
+5. For a receiving profile without usable access, use **Sync Now** through the
+   normal controls. Confirm **Sign In on This Mac…** is available in its
+   actions menu as a local login and distinguish it from requesting renewed
+   shared access.
 6. Verify cancelled sign-in, offline source and expired shared credentials leave
    practical recovery actions. Test the normal CLI/SDK profile mapping without
    displaying or recording credentials.

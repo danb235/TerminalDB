@@ -11,11 +11,16 @@ authentication codes, or private account details.
   with Claude selected, the execution Mac named once, and the tab's account
   clearly selected. Choose another account and verify only that terminal's next
   Claude launch changes.
-- Click AWS: the same Accounts surface selects AWS. Multiple ready profiles are
-  shown independently. Opening this view never changes `AWS_PROFILE`, profile
-  mappings, sharing choices, or another window's account selection.
-- Switch Claude/AWS within Accounts. Open and close Details. Return from Sharing
-  using Back. Close with X and Escape; keyboard focus returns to the intended
+- Click AWS. When the execution Mac has AWS sign-ins, a menu lists them with
+  Sign In or Reauthenticate each; choose Manage AWS Profiles… and the same
+  Accounts surface selects AWS. When it has none, the click opens Accounts
+  directly. Sign-ins are listed with their profiles collapsed under them, and
+  several ready profiles are shown independently. Opening this view never
+  changes `AWS_PROFILE`, profile mappings, sharing choices, or another
+  window's account selection.
+- Switch Claude/AWS within Accounts. Expand and collapse a sign-in's
+  profiles. Open Sharing… and return with the Profiles back button. Close
+  with X and Escape; keyboard focus returns to the intended
   terminal, and returning from another app never types behind an open pane.
 - Use wide and narrow windows, long names, several profiles, and empty lists.
   Check aligned action columns, visible provider names in the footer, useful
@@ -29,8 +34,9 @@ authentication codes, or private account details.
   windows, and focused splits while Accounts is open; a view is never reparented
   into another window or relabeled with another Mac's data.
 - Verify a receiving Mac shows Ready from shared credentials even when its
-  retained native SSO cache is expired. Details shows actual credential expiry
-  separately from unavailable interactive-sign-in expiry.
+  retained native SSO cache is expired. A sign-in header shows the estimated
+  session end, and a profile row shows Access until its credential expiry only
+  when its sign-in needs attention.
 - Exercise disconnect/reconnect, stale status, older helpers, and late replies
   with fixtures. A disconnected or outdated helper shows recovery guidance,
   never fresh Ready, an empty authenticated account list, or a false Sign In.
@@ -41,8 +47,8 @@ authentication codes, or private account details.
 
 ## Authentication and privacy
 
-- In a synthetic confirmed-authentication-needed state, click Sign In on This
-  Mac from a remote profile. Verify only the separate local management transport
+- In a synthetic signed-out state, click Sign In Here… on a remote Mac's
+  sign-in header. Verify only the separate local management transport
   receives the start request and browser sign-in remains local. No remote tab
   target changes and no sharing permission or profile alias is enabled silently.
 - Exercise locally routed Cancel, same-profile replacement, closing/reopening
@@ -54,8 +60,9 @@ authentication codes, or private account details.
   source enrollment stay unchanged. Confirmed migration backs up settings,
   selects the received provider, and stops the obsolete local source. Expired,
   conflicting, or absent incoming access cannot trigger that path.
-- With real credentials, use normal Details → Check Access on existing shared
-  profiles on all three Macs and confirm expected identity/role in memory.
+- With real credentials, open Accounts → AWS on all three Macs and confirm
+  existing shared profiles read Ready, which reflects TerminalDB's automatic
+  access check. Confirm expected identity/role in memory.
   Record only booleans/categories. Do not invalidate real access just to force
   another browser sign-in. Report any real browser scenario not exercised as
   pending; synthetic authentication is not a substitute for that scenario.
@@ -72,6 +79,11 @@ Remove only owned QA apps, helpers, registrations, and temporary awake holds.
 Publish a public release only with the user's explicit release authorization.
 
 ## Feature verification record
+
+This record describes the build it was taken on, before AWS access was
+reorganized around sign-ins. Its Details page and Check Access action no
+longer exist: access is now checked automatically. The current plan for those
+controls is [AWS sign-ins QA](aws-session-ux.md).
 
 Before installation, the isolated native app passed these visible scenarios
 using fictional profiles and an offline fake provider:

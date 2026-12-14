@@ -7,8 +7,79 @@ and TerminalDB uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Show a live countdown to the end of your AWS sign-ins in the terminal
+  footer. Two sign-ins are both shown, more are summarized as the soonest plus
+  a count, and the last ten minutes count down in minutes and seconds. The
+  text is highlighted when 30 minutes or less remain.
+- Click **AWS** in the footer for a menu with **Sign In** or
+  **Reauthenticate** for each sign-in, and **Manage AWS Profiles…** to open
+  Accounts.
+- Add an AWS IAM Identity Center sign-in with **Add…**: enter its start URL,
+  Region and a name, sign in, then pick accounts and roles from a list loaded
+  from AWS. Each one becomes a profile. **Add Profiles…** adds more later.
+- Add an AWS console sign-in (`aws login`) with **Add…**. Its profile is
+  written only after the browser sign-in succeeds.
+- Edit and delete AWS sign-ins and profiles with **Edit Sign-In…**, **Remove
+  Sign-In…**, **Edit…** and **Delete Profile…**. Changes are written to
+  `~/.aws/config` on this Mac atomically, with a private backup, and keep your
+  comments and unknown settings. An edit that stops sharing a profile warns
+  you first.
+- Check AWS access automatically after each sign-in and about hourly while
+  signed in. Checks never share a profile or open a browser.
+- Estimate when an AWS console sign-in ends, 12 hours after sign-in by
+  default, and set its length with **Session Length**.
+- Enter any session length from 15 minutes to 90 days with **Custom…** in
+  **Session Length**.
+
+### Changed
+
+- Organize the AWS page of Accounts around sign-ins instead of a flat profile
+  list. A sign-in is an IAM Identity Center SSO session with its profiles, or
+  one console sign-in profile. Each shows its state, the time left, and one
+  button: **Sign In**, **Reauthenticate**, or **Cancel**.
+- Collapse an SSO sign-in's profiles under it. Click the profile count to
+  show them; the choice is remembered. A collapsed sign-in still reports
+  profiles that need attention.
+- Replace **Extend…** with **Reauthenticate**, a visible button on a signed-in
+  sign-in. It ends only that SSO session and opens the browser for a full
+  sign-in, with no confirmation sheet. Access already issued keeps working
+  until it expires.
+- Mark estimated end times with "about", because AWS does not report when a
+  session ends. A sign-in that TerminalDB first sees already signed in shows
+  no end time until your next sign-in.
+- Lengthen the estimated session length when a session demonstrably outlives
+  it, as well as shortening it when AWS ends a session early. A length you set
+  is never changed.
+- Move sharing from a row button to each profile's actions menu, as **Share
+  with Approved Macs** and **Stop Sharing…**. The Sharing page is unchanged.
+  An unshared working profile reads **Ready**.
+- Signing in never starts sharing a profile.
+- Stop asking for sign-in in the footer for a sign-in that ended more than a
+  day ago.
+- Keep sign-in and profile management on the Mac that owns the configuration.
+  **Add…**, editing, deleting, **Reauthenticate** and **Session Length** are
+  not offered for a remote Mac, and adding, editing and deleting are disabled
+  with the reason when `~/.aws/config` is not safely writable.
+
+### Removed
+
+- **Check Access** and the last checked time in the profile menu. Access is
+  checked automatically, and the last check time is in the status line's
+  tooltip.
+- The **Share Access** row button. Share from the profile's actions menu.
+- **Copy Profile Name**.
+- **Sign In Here…** for a profile on this Mac. Use **Sign In** or
+  **Reauthenticate** on its sign-in. A remote Mac's sign-in still offers
+  **Sign In Here…**.
+- **Sign In Without Ending Session**.
+
 ### Fixed
 
+- Show the AWS SSO session header, with its visible **Sign In** button and end
+  time. Since 0.6.12 it never appeared, because the session data was dropped
+  before it reached the Accounts pane.
 - Recover when a background service fails to start, for example after a macOS
   update, instead of showing **Reconnecting** indefinitely. TerminalDB confirms
   that each service answers, registers a stopped one again, and **Try Now**

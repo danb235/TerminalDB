@@ -1,9 +1,55 @@
 # Shared AWS access
 
-Click **AWS** in the window's footer to open **Accounts → AWS**. The footer
-summarizes configured profiles on the current tab's execution Mac; AWS can have
-several ready profiles at once. **Claude** opens the same pane for the tab's
-Claude account. **TerminalDB → Accounts** is also available.
+TerminalDB organizes AWS access around **sign-ins**. A sign-in is the thing
+you authenticate to in a browser. There are two kinds:
+
+- An **AWS IAM Identity Center (SSO) sign-in**: one SSO session that covers
+  every profile using it. Signing in once renews all of them.
+- An **AWS console sign-in**: one profile that signs in with `aws login`.
+
+Each sign-in shows its state, the time left, and one button. Profiles are the
+names you pass to `--profile`. They sit under the sign-in that renews them.
+
+## The footer
+
+The **AWS** item in the window's footer shows how long your sign-ins have
+left on the current tab's execution Mac, as a live countdown:
+
+- With one sign-in it reads, for example, `AWS · 7h 12m`.
+- With two it names both, soonest first:
+  `AWS · my-account 3h 5m · company-sso 7h 12m`.
+- With more it shows the most pressing one and a count of the others:
+  `AWS · company-sso 42m · +2`.
+- In the last ten minutes it counts minutes and seconds, for example `9:41`.
+- With 30 minutes or less left it changes to the footer's attention color.
+- When a session has ended it asks for sign-in, for example `AWS · Sign in`.
+  When an estimated end time has passed it reads
+  `AWS · Session may have ended`. With several sign-ins it names the one
+  concerned.
+- A narrow window shortens the text to the most pressing sign-in.
+
+Click **AWS** to open a menu. For each sign-in it lists the state (for
+example "company-sso · 7h 12m left, until about 4:34 PM") and one action:
+**Sign In**, **Reauthenticate**, or **Cancel Sign-In** while a browser sign-in
+is running. **Manage AWS Profiles…** opens **Accounts → AWS**. For a tab that
+runs on another Mac the menu shows the states without the sign-in actions.
+When the Mac has no sign-ins yet, clicking **AWS** opens **Accounts → AWS**
+directly.
+
+The footer only reminds you about sign-ins you are using. A sign-in that
+ended more than a day ago, or that was never signed in on this Mac, stays out
+of the footer text. It is still listed in the menu as **Not signed in**, with
+**Sign In**. If a profile has a problem that signing in cannot fix, such as
+denied access, the footer shows that problem and the sign-in states stay in
+the menu and tooltip.
+
+Reconnecting and out-of-date status are shown explicitly. They never silently
+fall back to the viewing Mac's profiles. Drawing the footer and opening
+Accounts use cached, nonsecret status. They do not call AWS or read the
+Keychain.
+
+**Claude** in the footer opens the same Accounts pane for the tab's Claude
+account. **TerminalDB → Accounts** is also available.
 
 The pane names its execution Mac. Each workstation keeps its own AWS profile
 mappings. Viewing profiles never selects `AWS_PROFILE` or changes a command's
@@ -11,51 +57,170 @@ profile. New tabs continue to open on This Mac.
 
 ## Setup
 
-1. Pair the Macs. Open **Accounts → AWS → Sharing** on each Mac and
-   enable AWS sharing with the other paired Mac. AWS sharing is separate from
-   Claude sharing and is off by default.
-2. On the Mac with your AWS profiles, open **Profiles**. TerminalDB detects
-   supported SSO and console-login profiles in `~/.aws/config`.
-3. Choose **Sign In** on the SSO session's header when AWS requires
-   authentication, or **Share Access** on a profile row to share usable
-   existing access. One completed official browser sign-in renews the session
-   for all its local profiles. Access is published only for
-   the selected profile and profiles already selected for sharing.
-4. On the receiving Mac, the shared profile appears in **Profiles**. Choose
-   **Use on This Mac** once. An unused profile name imports immediately. If
-   the name is occupied, review the proposed alias or explicitly confirm
-   replacing the matching local profile. Unrelated profiles are preserved.
-5. Use the configured name in normal AWS commands or an SDK's profile
-   selection. **Ready** means the shared access is usable without
-   signing in again here. **From …** identifies the Mac providing the access.
+1. On the Mac where you sign in to AWS, open **Accounts → AWS**. TerminalDB
+   detects supported SSO and console-login profiles in `~/.aws/config`. If
+   there are none, choose **Add…** (see
+   [Adding, editing and deleting](#adding-editing-and-deleting)).
+2. Choose **Sign In** on a sign-in when AWS requires authentication. One
+   completed browser sign-in renews the session for all its local profiles.
+   Signing in never starts sharing a profile.
+3. To use a profile on another Mac, pair the Macs. Open **Sharing…** in
+   **Accounts → AWS** on each Mac and enable AWS sharing with the other paired
+   Mac. AWS sharing is separate from Claude sharing and is off by default.
+4. On the Mac with the profile, open the profile's actions menu and choose
+   **Share with Approved Macs**. Only profiles you share this way are
+   published.
+5. On the receiving Mac, the shared profile appears in **Accounts → AWS**.
+   Choose **Use on This Mac** once. An unused profile name imports
+   immediately. If the name is occupied, review the proposed alias or
+   explicitly confirm replacing the matching local profile. Unrelated profiles
+   are preserved.
+6. Use the configured name in normal AWS commands or an SDK's profile
+   selection. **Ready** means the access is usable without signing in again
+   here. **From** followed by a Mac's name identifies the Mac providing shared
+   access.
 
-Profiles are grouped by SSO session, under a header such as **COMPANY-SSO**.
-A browser sign-in belongs to the session and renews every profile that uses
-it, so **Sign In** is a visible button on the session header and never hidden
-in a menu.
+## Sign-ins
 
-Each profile row shows the profile name, account and role, and where its
-access comes from: **On This Mac**, **Shared from This Mac**, or **From**
-followed by the providing Mac's name. One status line follows:
+Each sign-in has a header with its name (for example **COMPANY-SSO**), its
+state, a detail line, and one visible button:
+
+| State | Detail | Button |
+| --- | --- | --- |
+| **Signed in · 7 h 12 min left** | Until about 4:34 PM | **Reauthenticate** |
+| **Signed in** | End time appears after your next sign-in | **Reauthenticate** |
+| **Signed out** | Ended 9:02 AM. Sign in to renew 6 profiles. | **Sign In** |
+| **Session may have ended** | Expected to end about 4:34 PM. Sign in to keep 6 profiles renewing. | **Sign In** |
+| **Sign-in status unknown** | Sign in to renew 6 profiles. | **Sign In** |
+| **Signing in…** | Finish signing in in your browser. | **Cancel** |
+
+The state turns orange when the sign-in needs you, and when less than 30
+minutes remain. Only one browser sign-in runs at a time.
+
+**Sign In** opens your browser. The official AWS CLI owns the browser
+authentication.
+
+**Reauthenticate** starts a new full-length session without waiting for the
+current one to end. For an SSO sign-in defined as a named `sso-session`, it
+ends only that SSO session, not other sessions on the Mac, and then opens the
+browser for a full sign-in. There is no confirmation sheet. Access already
+issued keeps working until it expires. For a console sign-in, and for an SSO
+sign-in defined by a start URL without a session name, **Reauthenticate**
+signs in again in the browser without ending anything first.
+
+**Cancel** stops a browser sign-in in progress. A cancelled sign-in does not
+discard still-valid access.
+
+An SSO sign-in's profiles are collapsed under its header. Click the profile
+count (for example **6 profiles**) to show or hide them. TerminalDB remembers
+the choice for each sign-in. While the profiles are hidden, the header still
+reports problems in orange, for example "1 profile needs attention". A console
+sign-in is a single row, because it has one profile.
+
+Profiles that do not belong to a sign-in on this Mac, such as profiles
+received from another Mac, are listed under **Other profiles**.
+
+### When a sign-in ends
+
+AWS does not report when a session ends. TerminalDB times each sign-in from
+your last sign-in and an expected session length, so end times are estimates
+and are shown with "about".
+
+- The default length is AWS's standard 8 hours for an SSO sign-in and 12
+  hours for a console sign-in.
+- Open the sign-in's actions menu and choose **Session Length** to set it.
+  Choose **Automatic**, a preset from 1 hour to 90 days, or **Custom…** to
+  enter any length from 15 minutes to 90 days as a number of minutes, hours
+  or days. Match the length your AWS administrator set.
+- With **Automatic**, TerminalDB corrects the estimate from what it observes.
+  If AWS ends a session earlier than expected, TerminalDB shortens the length.
+  If a session demonstrably outlives the estimate (AWS still renews its
+  access after the estimated end), TerminalDB lengthens it in 15 minute
+  steps. The menu marks a corrected length as measured.
+- A length you set yourself is never changed.
+- A sign-in that TerminalDB first sees already signed in has no known start
+  time. It shows **Signed in** with no end time until your next sign-in.
+- When a session has ended and you sign in again in a terminal
+  (`aws sso login` or `aws login`), TerminalDB notices and times the new
+  session from when the AWS CLI wrote its cache. For a console sign-in that
+  can be later than the sign-in itself.
+
+Signing in again without ending the session does not move its end time,
+because AWS keeps the original end. Use **Reauthenticate** when you want a
+new full-length SSO session.
+
+## Profiles
+
+Expand a sign-in to see its profiles. Each profile row shows the profile
+name, its account and role, and one status line. Where access comes from is
+named only when it is not simply this Mac's own profile: **Shared from This
+Mac**, or **From** followed by the providing Mac's name.
+
+Common status lines:
 
 - **Ready**: the access works.
-- **Not shared**: the profile is usable on this Mac and not shared with other
-  Macs.
-- **Access until 6:10 PM** or **Expired**: the SSO session is signed out, and
-  this is how long already issued access lasts.
-- **Access denied**: AWS refused the account or role.
-- **Couldn't check access**: the check did not complete.
-- **Can't reach AWS**: there is no connection to AWS.
+- **Ready · Renews automatically**: this Mac shares the profile and keeps it
+  renewed.
+- **Ready · Updates automatically when connected**: the profile uses access
+  shared from another Mac.
+- **Not checked yet** or **Checking access…**: the first check has not
+  finished.
+- **Access until 6:10 PM**: the sign-in needs you, and this is how long the
+  access already issued lasts.
+- **Signed out · sign in above to renew**: the sign-in needs you and no
+  issued access remains.
+- **Access denied · AWS refused this account or role**.
+- **Couldn't check access · TerminalDB will try again**.
+- **Can't reach AWS · waiting for internet**.
+- **Waiting for shared access**: a received profile has no usable access
+  yet.
 
-A row shows one button only when there is something to do: **Share Access**,
-**Use on This Mac**, **Sync Now**, **Review…**, or **Use Shared Access…**. Its
-actions menu contains **Check Access** with the last checked time, **Share
-This Mac's Access**, **Sign In Here…** for received profiles, **Use Another
-Profile Name…**, **Copy Profile Name**, and **Remove from This Mac…**. There is
-no separate Details page.
+Hold the pointer over a status line to see more guidance and when access was
+last checked.
 
-**Sharing** is a secondary page. Use **Back** at its top to return to the
-profiles.
+A row shows a button only when there is work to do: **Use on This Mac**,
+**Sync Now**, **Review…**, or **Use Shared Access…**. Sign-in belongs to the
+sign-in's header, so grouped rows have no sign-in button. Rows have no share
+button.
+
+A profile's actions menu contains, when they apply:
+
+- **Share with Approved Macs**: share this profile's access.
+- **Stop Sharing…**: stop sharing it, after a confirmation.
+- **Sign In on This Mac…**: for a received profile whose shared access is
+  not usable.
+- **Use Another Profile Name…**: add another local name for received access.
+- **Remove from This Mac…**: remove a received profile.
+- **Edit…** and **Delete Profile…**: see
+  [Adding, editing and deleting](#adding-editing-and-deleting).
+
+### Access checks
+
+TerminalDB checks access by itself. There is no button to press.
+
+- After each sign-in completes, including one made in a terminal, it checks
+  every configured profile of that sign-in once.
+- While the sign-in stays signed in, it checks each profile again about once
+  an hour. A check that could not reach AWS is retried after 5 minutes.
+- A signed-out sign-in is never checked, because only a browser sign-in can
+  change the answer.
+- Checks use the existing sign-in. They never start a browser sign-in, share a
+  profile, or change the configuration. A sign-in you start always takes
+  priority over a running check.
+
+## Sharing
+
+Sharing is a choice per profile and per Mac.
+
+- Share or stop sharing a profile from its actions menu (**Share with
+  Approved Macs**, **Stop Sharing…**).
+- Choose which paired Macs take part on the **Sharing** page. Open it with
+  **Sharing…** at the bottom of **Accounts → AWS**, and use the **Profiles**
+  back button at its top to return. Approval is required on both Macs.
+
+Signing in, reauthenticating, and access checks never start sharing a
+profile. Profiles that are already shared renew their access after a browser
+sign-in to their session.
 
 Each workstation keeps its own profile mappings. A new name does not require a
 second confirmation form. A same-name migration preserves the original profile
@@ -63,70 +228,128 @@ in a private backup before installing the managed mapping; a separate alias
 keeps the existing profile and its original AWS login command available.
 
 Received profiles synchronize automatically with reachable, approved sources.
-**Check Access** in a profile's actions menu can request current access.
-**Sign In Here…** is an optional local login when you want this Mac to provide
-renewed access itself; it is not required to consume valid shared credentials. The official AWS CLI
-owns the browser authentication. Any approved Mac can provide renewed access.
+Any approved Mac can provide renewed access. A received profile needs no
+sign-in on the receiving Mac. **Sign In on This Mac…** appears in its actions
+menu only when its shared access is not usable.
 
 Removing a managed mapping restores its original configuration when it has not
 been edited independently. Stopping sharing prevents additional publication
 from this Mac. These actions do not run the global `aws sso logout` command or
 sign unrelated profiles out.
 
-## SSO sessions
+## Adding, editing and deleting
 
-The session header shows one of these states:
+TerminalDB can manage sign-ins and profiles in `~/.aws/config` for you.
+Profiles you already have in your AWS CLI configuration appear without any
+setup.
 
-- **Signed in until 4:34 PM**, with the time left and how many profiles the
-  sign-in renews (for example, "renews 3 profiles"). The header turns orange
-  when less than 30 minutes remain.
-- **Signed out**, with a prominent **Sign In** button.
-- **Session may have ended**, when the estimated end time has passed.
-- **Signing in…**, with **Cancel**, while the browser sign-in is in progress.
+### Add an SSO sign-in
 
-AWS does not tell clients when a session ends. TerminalDB times the session
-from your last sign-in using the expected session length. By default this is
-AWS's standard 8 hours. If a session ends earlier than expected, TerminalDB
-shortens the length automatically and marks it as measured. If AWS CLI could
-still renew the session's token after the estimated end, the session has
-outlived the estimate, and TerminalDB lengthens it in 15 minute steps. A length
-you set yourself is never changed. You can set
-it yourself with **Session Length** in the session's actions menu, from 1 hour
-to 90 days, or choose **Automatic**. Match the length your AWS administrator
-configured.
+1. Choose **Add…** at the bottom of **Accounts → AWS**, select **AWS IAM
+   Identity Center (SSO)**, and choose **Continue**.
+2. Enter the **Start URL** of your AWS access portal (for example
+   `https://your-company.awsapps.com/start`), the **SSO Region** where your
+   organization set up IAM Identity Center, and a **Sign-in name** such as
+   `company-sso`. TerminalDB suggests a name from the URL.
+3. Choose **Continue**. TerminalDB saves the sign-in and opens your browser.
+   Finish signing in there.
+4. TerminalDB loads the accounts and roles you can use from AWS and lists
+   them. Select the ones you want. Each selected role becomes a profile, with
+   a suggested name you can change. For a long list, use the filter,
+   **Select All** and **Select None**. Optionally set a default Region for
+   the added profiles.
+5. Choose **Add Profiles**. Choose **Not Now** to keep the sign-in and add
+   profiles later.
 
-A console sign-in (`aws login`) is timed the same way. AWS's default sign-in
-session for an IAM user or role is 12 hours, and an administrator can set it
-from 1 hour to 90 days, so **Session Length** applies to console sign-ins too.
-A console sign-in made in a terminal is timed from when AWS CLI last wrote its
-login cache, which can be later than the sign-in itself.
+To add more profiles to an existing SSO sign-in, choose **Add Profiles…** in
+its actions menu. Roles you already added are marked with their profile name.
+If AWS did not return every account or role, the sheet says the list is
+incomplete and offers **Load Again**.
 
-Signing in again during an active session does not move its end time. AWS
-keeps the original end time. Choose **Extend…** in the session's actions menu
-to start a new full-length session. Extend ends only that one SSO session, not
-other sessions on the Mac, and opens the browser for a full sign-in. Access
-already issued keeps working until it expires. **Sign In Without Ending
-Session** in the same menu signs in again and keeps the current end time.
+### Add a console sign-in
+
+1. Choose **Add…**, select **AWS console sign-in**, and choose **Continue**.
+2. Enter a **Profile name** (for example `my-account`) and a **Region**.
+3. Choose **Sign In** and finish signing in in your browser. TerminalDB never
+   sees your password.
+
+The profile is added to your configuration only after the browser sign-in
+succeeds. If you cancel, nothing is added.
+
+### Edit and delete
+
+- **Edit Sign-In…** (sign-in actions menu) changes an SSO sign-in's name,
+  start URL and SSO Region. Renaming keeps its profiles attached. Changing
+  the start URL or the SSO Region requires signing in again.
+- **Remove Sign-In…** removes an SSO sign-in together with the profiles that
+  use it. The confirmation lists those profiles.
+- **Edit…** (profile actions menu) changes a profile's name and Region. For
+  an SSO profile it also changes the account and role, chosen from a list when
+  you are signed in or typed. A console sign-in profile takes its account from
+  the sign-in, so only its name and Region can be edited. A profile that uses
+  access received from another Mac is edited on the Mac that shares it.
+- **Delete Profile…** removes one profile after a confirmation. Other
+  profiles and the sign-in are not changed.
+
+Some edits stop sharing, and the sheet warns you before you save:
+
+- Changing a sign-in's start URL or SSO Region stops sharing its shared
+  profiles, because a different portal means different accounts.
+- Changing a shared profile's account or role stops sharing that profile.
+- Deleting a shared profile, or removing its sign-in, stops sharing it.
+
+Credentials already copied to other Macs or tools stay valid until AWS
+expires them.
+
+### What these changes do to your configuration
+
+- They change `~/.aws/config` on this Mac only.
+- Each change is written atomically, so the file is never left half written.
+- A private backup of the previous file is kept before each change.
+  TerminalDB keeps the backups of the most recent 20 edits.
+- Comments, unknown settings and unrelated sections are preserved exactly.
+- Changes are refused while a browser sign-in is in progress.
+
+### When these controls are unavailable
+
+- **For another Mac.** When Accounts shows a remote execution Mac, there is no
+  **Add…**, **Reauthenticate**, **Session Length**, edit or delete. Manage
+  sign-ins and profiles on that Mac itself. See
+  [Remote tabs](#remote-tabs).
+- **When the configuration is not safely writable.** If `~/.aws/config` is a
+  symbolic link, its folder is read-only or not a regular folder, or the file
+  cannot be read safely, **Add…** and the edit and delete items are disabled.
+  Their tooltip gives the reason. Signing in, session length and sharing keep
+  working.
+- **When a sign-in is defined in a way TerminalDB does not change.** Its menu
+  offers **Add Profiles…** only. Edit it in the configuration file.
 
 ## Ready and automatic renewal
 
-Working profiles show **Ready**. TerminalDB renews selected access in the
+Working profiles show **Ready**. TerminalDB renews shared access in the
 background through the official AWS CLI and sends updates to approved Macs.
 Routine use requires no manual renewal. The source Mac must remain awake,
 logged in, and able to reach AWS; receiving Macs need LAN or VPN connectivity
 to a source when fresh credentials are needed.
 
-The footer summarizes readiness and calls out sign-in or other attention when
-needed. Reconnecting and stale status are shown explicitly; they never silently
-fall back to the viewing Mac's profiles. Opening Accounts and drawing its footer
-use cached, nonsecret status metadata rather than invoking AWS or Keychain reads.
+An expired cached SSO access token does not by itself require another browser
+sign-in: the AWS CLI can refresh it silently. TerminalDB asks for **Sign In**
+when the CLI confirms authentication is needed. Connection, permission, and
+other access-check failures have their own status and do not ask for sign-in.
+When an SSO session has ended, TerminalDB first confirms that AWS is
+reachable, then shows the sign-in as **Signed out** with **Sign In** instead
+of reporting a failed check. Existing credentials remain usable until their
+actual expiry, subject to AWS revocation.
 
-For a remote tab, **Sign In on This Mac** completes the official browser flow
-on the Mac you are using. Temporary access reaches other Macs only through
-approved AWS sharing. Sharing stays a separate choice on both Macs; the sign-in
-action does not grant another device permission. Remote profile changes and
-checks require the current terminal controller. Browser sign-in, credential
-export, and sync management remain local operations.
+A credential's expiry is not the session's end. While the sign-in is signed
+in, profile rows show **Ready**. When it needs you, each row shows **Access
+until** the time its already issued access expires. The end time on the
+sign-in's header is TerminalDB's estimate, described in
+[When a sign-in ends](#when-a-sign-in-ends).
+
+A receiving Mac shows **Ready** and the Mac providing its shared access. Its
+original local SSO cache does not determine whether that shared access works,
+including when a managed mapping replaces an original native SSO profile.
 
 If the execution Mac originally shared a native profile, received credentials
 alone do not change the provider its AWS commands use. When that native login
@@ -136,40 +359,32 @@ backup, uses the received provider for that profile, and stops renewing its old
 local source. The app does not perform this migration silently or label the
 native provider Ready merely because a received copy exists.
 
-An expired cached SSO access token does not by itself require another browser
-sign-in: the AWS CLI can refresh it silently. TerminalDB asks for **Sign In**
-when the CLI confirms authentication is needed. Connection, permission, and
-other access-check failures have their own recovery guidance. When an SSO
-session has ended, TerminalDB first confirms that AWS is reachable, then shows
-the session as **Signed out** with **Sign In** instead of reporting a failed
-check. Existing
-credentials remain usable until their actual expiry, subject to AWS
-revocation. Profiles sharing an SSO session show the same browser sign-in
-progress on the session header, and a cancelled sign-in does not discard
-still-valid access.
-
-**Check Access** in a profile's actions menu uses the existing AWS login or
-shared access. It does not start a fresh session, extend an existing
-credential, or enable sharing for an unselected profile. AWS controls the
-lifetime. A valid cached credential can keep the same expiry after a
-successful check. The menu shows when access was last checked.
-
-A credential's expiry is not the session's end. While the session is signed
-in, profile rows show **Ready**. When it is signed out, each row shows **Access
-until** the time its already issued access expires, or **Expired**. The
-session end on the header is TerminalDB's estimate, described in
-[SSO sessions](#sso-sessions).
-
-A receiving Mac shows **Ready** and the Mac providing its shared access. Its
-original local SSO cache does not determine whether that shared access works,
-including when a managed mapping replaces an original native SSO profile.
-**Sign In Here…** stays optional in the profile's actions menu for when a
-receiving Mac needs new access. Healthy profiles and connection or permission
-errors do not present it as the required recovery.
-
 Renewing SSO authentication does not enable sharing for every account or role.
 Only profiles explicitly selected for sharing are published. Already-enabled
 profiles in the same SSO session renew their access after browser sign-in.
+
+## Remote tabs
+
+When the current tab runs on another Mac, **Accounts → AWS** shows that Mac's
+sign-ins and profiles, and names the Mac.
+
+- You can see each sign-in's state and time left.
+- When a sign-in on that Mac needs you, its header shows **Sign In Here…**.
+  The official browser flow then runs on the Mac you are using. Temporary
+  access reaches the other Mac only through approved AWS sharing. Sharing
+  stays a separate choice on both Macs, and the sign-in does not grant another
+  device permission.
+- Changing profiles on the remote Mac (**Use on** that Mac, **Share with
+  Approved Macs**, **Stop Sharing…**, **Use Another Profile Name…**,
+  **Remove from** that Mac) requires being the current terminal controller.
+  Choose **Take Control** first.
+- Adding, editing and deleting sign-ins and profiles, **Reauthenticate**,
+  **Session Length**, credential export, and choosing sharing Macs are never
+  available for a remote Mac.
+
+An execution Mac running an older TerminalDB does not report sign-ins. Its
+profiles are then shown as a flat list, with **Sign In** on the rows that need
+it.
 
 ## Offline use and expiry
 
@@ -192,8 +407,12 @@ environment credentials and tool-specific provider precedence still apply.
 There is no shell wrapper, global credential environment, static-key sync,
 or copying of the entire `.aws` directory.
 
-AWS SSO refresh tokens and console-login device keys never leave the Mac that
-holds them, and they are never synced, logged or shown. Only selected SSO/console-login profiles are exported. Profile
+AWS SSO access and refresh tokens, client registrations and console-login
+device keys are never sent to another Mac, and they are never synced, logged
+or shown. TerminalDB's background service sends an SSO token to AWS itself in
+two cases only, both described below: to list your accounts and roles, and to
+renew an expired access token. Only selected SSO/console-login profiles are
+exported. Profile
 names alone are not identity: provider, account and role/principal bind the
 shared record. Imported metadata cannot install arbitrary commands, endpoints,
 plugins or executable paths; executable paths are chosen locally.
@@ -206,10 +425,11 @@ requests cannot export AWS credentials.
 
 Install a current AWS CLI v2 from AWS or Homebrew on a Mac where you sign in.
 Receiving CLI/SDK consumers must support `credential_process`; AWS command-line
-use also requires the AWS CLI as usual. On a receiving Mac, use **Sign In Here…**
-for optional local browser authentication of a managed profile because AWS
+use also requires the AWS CLI as usual. On a receiving Mac, **Sign In on This
+Mac…** in a managed profile's actions menu runs a local browser sign-in when
+its shared access is not usable. TerminalDB provides this action because AWS
 resolves SSO before process credentials. Original sign-in settings are kept
-locally for that action. Newer `aws login` device-bound material never syncs.
+locally for it. Newer `aws login` device-bound material never syncs.
 
 Profile detection supports named and legacy SSO plus AWS browser-login profiles.
 Static keys, assume-role chains, arbitrary external credential processes, and web
@@ -223,27 +443,35 @@ named sections and replaces the file atomically. Comments, unknown settings and
 other sections are left exactly as written. A new console-login profile is
 added only after its browser sign-in succeeded.
 
-To offer the accounts and roles of an IAM Identity Center sign-in, TerminalDB
-asks the access portal directly (ListAccounts and ListAccountRoles) over HTTPS.
-The host is derived from the sign-in's validated Region, redirects are refused,
-and the pages, entries, response sizes and total time are bounded. The cached
-access token is read for that request only. It is not logged, returned to a
-window, or passed in process arguments. When AWS throttles or fails the roles
-of one account, the accounts and roles that did load are still offered, and
-that account is marked as incomplete. Retries are few, wait longer each time,
-and follow the wait AWS asks for, within a bound.
+To list the accounts and roles of an IAM Identity Center sign-in, TerminalDB's
+background service calls the IAM Identity Center portal API directly
+(ListAccounts and ListAccountRoles) over HTTPS. It authenticates with the SSO
+access token that the AWS CLI cached when you signed in. That token is read
+inside the background service, placed in the request to AWS, and used for
+nothing else. It never leaves the background service for any other
+destination: it is not logged, returned to a window, sent to another Mac, or
+passed in process arguments. The host is derived from the sign-in's validated
+Region, redirects are refused, and the pages, entries, response sizes and
+total time are bounded. When AWS throttles or fails the roles of one account,
+the accounts and roles that did load are still offered, and that account is
+marked as incomplete. Retries are few, wait longer each time, and follow the
+wait AWS asks for, within a bound.
 
-When that cached access token has expired, TerminalDB renews it the way AWS CLI
-does: one CreateToken request with the refresh grant to the IAM Identity
-Center OIDC endpoint of the sign-in's validated Region, using the refresh
-token and client registration AWS CLI cached. The renewed token is written
-back to the same cache file, privately and atomically, with everything else in
-it kept, and not at all if AWS CLI changed the file in the meantime. Only when
-AWS refuses the refresh is a browser sign-in asked for.
+When that cached access token has expired, TerminalDB renews it the way the
+AWS CLI does. It sends one CreateToken request with the refresh grant to
+AWS's IAM Identity Center OIDC endpoint for the sign-in's validated Region,
+using the refresh token and client registration that the AWS CLI cached. The
+refresh token and client secret go only into that one request to AWS.
+TerminalDB writes the renewed token back to the AWS CLI's own cache file,
+privately and atomically, with everything else in the file kept. If the AWS
+CLI changed the file in the meantime, TerminalDB writes nothing and keeps the
+CLI's token. The sheet asks for a browser sign-in only when AWS refuses the
+refresh, or when the cache holds no usable refresh token or client
+registration.
 
-After a sign-in completes, and hourly while it stays signed in, TerminalDB
-checks each of its configured profiles (after 5 minutes when a check could not
-reach AWS). These checks never share a profile or change the configuration,
+After a sign-in completes, and about hourly while it stays signed in,
+TerminalDB checks each of its configured profiles (after 5 minutes when a
+check could not reach AWS or could not finish). These checks never share a profile or change the configuration,
 and a signed-out sign-in is never checked. They always leave room for a
 sign-in you start, which takes the place of a running automatic check if it
 has to.
