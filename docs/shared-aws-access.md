@@ -92,6 +92,12 @@ it yourself with **Session Length** in the session's actions menu, from 1 hour
 to 90 days, or choose **Automatic**. Match the length your AWS administrator
 configured.
 
+A console sign-in (`aws login`) is timed the same way. AWS's default sign-in
+session for an IAM user or role is 12 hours, and an administrator can set it
+from 1 hour to 90 days, so **Session Length** applies to console sign-ins too.
+A console sign-in made in a terminal is timed from when AWS CLI last wrote its
+login cache, which can be later than the sign-in itself.
+
 Signing in again during an active session does not move its end time. AWS
 keeps the original end time. Choose **Extend…** in the session's actions menu
 to start a new full-length session. Extend ends only that one SSO session, not
@@ -228,6 +234,8 @@ change the configuration, and a signed-out sign-in is never checked.
 References: [portal ListAccounts](https://docs.aws.amazon.com/singlesignon/latest/PortalAPIReference/API_ListAccounts.html),
 [portal ListAccountRoles](https://docs.aws.amazon.com/singlesignon/latest/PortalAPIReference/API_ListAccountRoles.html),
 [console sign-in for the AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html),
+[sign-in session management](https://docs.aws.amazon.com/signin/latest/userguide/oauth-sign-in-session-management.html),
+[sign-in duration for an IAM user](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_users_signin-duration.html),
 [external process credentials](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sourcing-external.html),
 [credential export](https://docs.aws.amazon.com/cli/latest/reference/configure/export-credentials.html),
 [IAM Identity Center token scope](https://docs.aws.amazon.com/singlesignon/latest/OIDCAPIReference/Welcome.html),
