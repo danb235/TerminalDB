@@ -76,7 +76,12 @@ public final class TDBAWSFooterPresentationTests: NSObject {
         value = footer(live, state: "loading")
         try check(title(value) == "AWS · Checking…" && detail(value) == "Waiting for AWS profile status." && items(value).isEmpty && refresh(value) == 0, "loading hides sign-ins")
         value = footer(live, state: "stale")
-        try check(title(value) == "AWS · Updating…" && detail(value).contains("out of date") && items(value).isEmpty, "stale hides sign-ins")
+        // Each service change marks status stale briefly. The countdown stays.
+        try check(title(value) == "AWS · 3h 12m" && !attention(value) && !items(value).isEmpty, "a refreshing status keeps the countdown")
+        value = footer(live, state: "stale", summary: summary("AWS · Access denied"))
+        try check(title(value) == "AWS · 3h 12m", "a summary that is not current is not shown as a problem")
+        value = footer([[String: Any]](), state: "stale")
+        try check(title(value) == "AWS · Updating…" && detail(value).contains("out of date") && items(value).isEmpty, "stale without sign-ins is unchanged")
         value = footer(live, state: "unavailable")
         try check(title(value) == "AWS · Unavailable" && !attention(value) && items(value).isEmpty, "unavailable hides sign-ins")
         value = footer(live, state: "unavailable", summary: ["title": "AWS · Reconnecting", "state": "disconnected", "detail": "Waiting for the execution Mac."])
@@ -232,6 +237,15 @@ public final class TDBAWSFooterPresentationTests: NSObject {
         try check(rows.count == 2 && rows[0]["title"] as? String == "Cancel Sign-In" && rows[0]["operation"] as? String == "aws.signIn.cancel" &&
                   rows[0]["enabled"] as? Bool == true && (rows[0]["payload"] as? [String: Any])?.isEmpty == true, "cancel row")
         try check(rows[1]["title"] as? String == "Reauthenticate" && rows[1]["enabled"] as? Bool == false, "other sign-ins wait for the running one")
+        let attempt = "00000000-0000-4000-8000-000000000001"
+        for (sent, expected) in [(attempt, attempt as String?), ("not-a-uuid", nil)] {
+            let fenced = TDBAWSFooterPresentation.footer(for: ["state": "ready", "summary": readySummary,
+                "catalog": ["signIns": [sso("alpha-sso", state: "signingIn")], "signInAttempt": sent]] as NSDictionary, local: true, now: now) as? [String: Any] ?? [:]
+            try check((actions(fenced).first?["payload"] as? [String: Any])?["signInAttempt"] as? String == expected, "cancel names the running attempt only")
+        }
+        let unshared = footer([["id": "legacy", "kind": "sso", "name": "", "startURL": "https://example.awsapps.com/start", "profileIds": ["p"], "state": "signedOut",
+                         "signedInAt": clock - 9000, "endedAt": clock - 60, "start": ["profileId": "p", "enroll": false]]])
+        try check((actions(unshared).first?["payload"] as? [String: Any])?["enroll"] as? Bool == false, "a sign-in that must not start sharing keeps its flag")
         try check(near(refresh(value), 60), "signing in still refreshes the other session's description")
         value = footer([sso("alpha-sso", state: "signingIn"), console(state: "signedOut")])
         try check(title(value) == "AWS · Signing in…", "signing in outranks an ended sign-in")

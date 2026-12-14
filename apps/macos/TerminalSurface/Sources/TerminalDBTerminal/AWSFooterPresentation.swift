@@ -44,7 +44,11 @@ public final class TDBAWSFooterPresentation: NSObject {
         let base = fallback(snapshot)
         let clock = now.timeIntervalSince1970
         let signIns = signIns(snapshot)
-        guard base.ready, !signIns.isEmpty, clock.isFinite, clock > 0 else { return base.result }
+        // Every service change marks the status stale for a moment. The
+        // sign-in times are still the best known, so the countdown stays put.
+        let refreshing = snapshot["state"] as? String == "stale"
+        guard base.ready || refreshing, !signIns.isEmpty, clock.isFinite, clock > 0 else { return base.result }
+        let attempt = ((snapshot["catalog"] as? [String: Any])?["signInAttempt"] as? String).flatMap { UUID(uuidString: $0) == nil ? nil : $0 }
 
         let phases = signIns.map { phase($0, now: clock) }
         let several = signIns.count > 1
@@ -60,7 +64,7 @@ public final class TDBAWSFooterPresentation: NSObject {
         // The service summary also covers profile checks. A problem there that
         // signing in cannot fix must stay visible.
         let lowered = base.title.lowercased()
-        let problem = base.attention && !lowered.contains("sign-in") && !lowered.contains("sign in")
+        let problem = base.ready && base.attention && !lowered.contains("sign-in") && !lowered.contains("sign in")
 
         // Three widths of the same statement: every sign-in shown, the most
         // pressing one by name, and that one alone.
@@ -155,8 +159,9 @@ public final class TDBAWSFooterPresentation: NSObject {
                           "enabled": false, "operation": "", "payload": [String: Any](), "signIn": signIn.id])
             guard local else { continue }
             if phases[index] == .signingIn {
+                // Naming the attempt keeps a late click from cancelling a newer sign-in.
                 items.append(["kind": "action", "title": "Cancel Sign-In", "enabled": true, "operation": cancelOperation,
-                              "payload": [String: Any](), "signIn": signIn.id, "hint": "Cancel the sign-in for " + signIn.title])
+                              "payload": attempt.map { ["signInAttempt": $0] } ?? [String: Any](), "signIn": signIn.id, "hint": "Cancel the sign-in for " + signIn.title])
                 continue
             }
             guard !signIn.start.isEmpty else { continue }
@@ -241,6 +246,8 @@ public final class TDBAWSFooterPresentation: NSObject {
                 for key in ["profileId", "ssoSession"] {
                     if let target = payload[key] as? String, !target.isEmpty, target.utf8.count <= 256 { start[key] = target }
                 }
+                // Without this flag the service would start sharing the profile.
+                if start["profileId"] != nil, payload["enroll"] as? Bool == false { start["enroll"] = false }
             }
             result.append(SignIn(id: id, title: title,
                                  state: ["signingIn", "signedOut", "signedIn", "unknown"].contains(state) ? state : "unknown",

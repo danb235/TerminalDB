@@ -342,7 +342,7 @@ struct AWSSignInPresentation {
     var editable: Bool
     // The service's own payload for aws.signIn.start. Empty when it sent none
     // that can be used, in which case the sign-in cannot be started from here.
-    var start: [String: String]
+    var start: [String: Any]
 
     var isSSO: Bool { kind == "sso" }
     var portal: String { URL(string: startURL)?.host ?? (isSSO ? detail : "") }
@@ -365,8 +365,13 @@ struct AWSSignInPresentation {
             let profileIDs = value["profileIds"] as? [String] ?? []
             let name = value["name"] as? String ?? ""
             let sent = value["start"] as? [String: Any] ?? [:]
-            var start: [String: String] = [:]
-            if let profile = sent["profileId"] as? String, !profile.isEmpty { start = ["profileId": profile] }
+            var start: [String: Any] = [:]
+            if let profile = sent["profileId"] as? String, !profile.isEmpty {
+                start = ["profileId": profile]
+                // The service marks a sign-in that must not start sharing the
+                // profile. Dropping the flag would enroll it as a source.
+                if sent["enroll"] as? Bool == false { start["enroll"] = false }
+            }
             else if let session = sent["ssoSession"] as? String, !session.isEmpty { start = ["ssoSession": session] }
             else if let first = profileIDs.first { start = ["profileId": first] }
             else if kind == "sso", !name.isEmpty { start = ["ssoSession": name] }

@@ -216,11 +216,14 @@ enum AWSProfilePresentationTests {
         try check(active.endIsEstimate && signIn("signedIn", end: time + 60).endIsEstimate)
 
         // The start payload is the service's own, reduced to the keys it documents.
-        try check(active.start == ["profileId": "a"])
-        try check(signIn("signedOut", profiles: [], extra: ["start": ["ssoSession": "company-sso", "restart": true, "other": 1]]).start == ["ssoSession": "company-sso"])
-        try check(signIn("signedOut", extra: ["start": [String: Any]()]).start == ["profileId": "a"])
-        try check(signIn("signedOut", profiles: [], extra: ["start": "bad"]).start == ["ssoSession": "company-sso"])
+        try check(NSDictionary(dictionary: active.start).isEqual(to: ["profileId": "a"]))
+        try check(NSDictionary(dictionary: signIn("signedOut", profiles: [], extra: ["start": ["ssoSession": "company-sso", "restart": true, "other": 1]]).start).isEqual(to: ["ssoSession": "company-sso"]))
+        try check(NSDictionary(dictionary: signIn("signedOut", extra: ["start": [String: Any]()]).start).isEqual(to: ["profileId": "a"]))
+        try check(NSDictionary(dictionary: signIn("signedOut", profiles: [], extra: ["start": "bad"]).start).isEqual(to: ["ssoSession": "company-sso"]))
         try check(signIn("signedOut", profiles: [], extra: ["start": [String: Any](), "name": ""]).start.isEmpty)
+        // A sign-in that must not start sharing keeps the service's flag.
+        try check(NSDictionary(dictionary: signIn("signedOut", extra: ["start": ["profileId": "a", "enroll": false]]).start).isEqual(to: ["profileId": "a", "enroll": false]))
+        try check(signIn("signedOut", extra: ["start": ["profileId": "a", "enroll": true]]).start["enroll"] == nil)
         try check(signIn("signedOut", extra: ["name": ""]).title == "example.awsapps.com")
 
         // Sorted by title without regard to case, then by id.
