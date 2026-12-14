@@ -261,7 +261,18 @@ struct SharedAWSSessionRecord: Codable, Equatable {
 
 // Everything a browser sign-in needs after asynchronous restart steps.
 private struct SharedAWSSignInContext {
-    let profile: AWSProfileDescriptor
+    // The profile's id, or the session key when signing in to an sso-session
+    // directly, or a placeholder id for a console-login profile being added.
+    let id: String
+    let profile: AWSProfileDescriptor?
+    let session: AWSSSOSessionReference?
+    // A configured profile of the session, used to refresh its token before
+    // a restart ends it.
+    let refreshProfile: AWSProfileDescriptor?
+    // Whether completing this sign-in may start sharing `profile`.
+    let enroll: Bool
+    let arguments: [String]
+    let pendingLogin: SharedAWSPendingLogin?
     let key: String
     let attempt: String
     let sessionKey: String?
@@ -270,6 +281,21 @@ private struct SharedAWSSignInContext {
     let environment: [String: String]
     let endedBefore: Bool
     let missingBefore: Bool
+}
+
+private struct SharedAWSPendingLogin {
+    let file: URL
+    let name: String
+    let region: String
+}
+
+// One sign-in as the catalog reports it, with the local profiles it covers.
+private struct SharedAWSSignIn {
+    let id: String
+    let kind: String
+    let state: String
+    let profiles: [AWSProfileDescriptor]
+    let entry: [String: Any]
 }
 
 private struct SharedAWSLocalDocument: Codable {
@@ -308,6 +334,16 @@ final class SharedAWSService {
     // SSO token cache files of known sessions. Owned by statusWatchQueue so
     // an external `aws sso login` is noticed without polling AWS.
     private var watchedCacheFiles: [URL] = []
+    private var pendingLogin: SharedAWSPendingLogin?
+    // Automatic, non-publishing access checks waiting for a CLI job slot.
+    private var accessCheckQueue: [(id: String, force: Bool)] = []
+    private var accessChecksRunning = 0
+    private var accessCheckRetryScheduled = false
+    // Last reported state per sign-in, to notice a sign-in made elsewhere.
+    private var signInStates: [String: String] = [:]
+    private var directoryRequests: [UUID: SharedAWSDirectoryRequest] = [:]
+    private static let maximumAutomaticChecks = 2
+    static let accessRecheckInterval: Double = 3600
     private static let maximumLocalSources = 16
     private static let maximumSessionRecords = 256
     static let restartPhase = "Ending the current AWS session so the new sign-in starts a full session…"
@@ -326,7 +362,7 @@ final class SharedAWSService {
             guard self.refreshTimer == nil else { return }
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
             timer.schedule(deadline: .now() + 2, repeating: 60)
-            timer.setEventHandler { [weak self] in self?.refreshEligible(); self?.scheduleStatusRefresh() }
+            timer.setEventHandler { [weak self] in self?.refreshEligible(); self?.checkSignedInProfiles(); self?.scheduleStatusRefresh() }
             self.refreshTimer = timer; timer.resume()
         }
         statusWatchQueue.async {
@@ -464,55 +500,28 @@ final class SharedAWSService {
                     self.notify(); reply(try self.snapshotCatalog())
                 case "aws.signIn.start":
                     guard self.signInProfile == nil else { throw PeerFailure("Complete or cancel the AWS sign-in already open in your browser.") }
-                    let profile = try self.profile(payload, allowingSignInDescriptor: true)
-                    guard self.document.sources[profile.id] != nil || self.document.sources.count < Self.maximumLocalSources else {
-                        throw PeerFailure("Share up to 16 AWS profiles from this Mac. Stop sharing one before adding another.")
-                    }
                     guard payload["restart"] == nil || Self.isBoolean(payload["restart"]) else {
                         throw PeerFailure("Choose whether this sign-in restarts the AWS session.")
                     }
+                    guard payload["enroll"] == nil || Self.isBoolean(payload["enroll"]) else {
+                        throw PeerFailure("Choose whether this sign-in shares the profile.")
+                    }
                     let restart = payload["restart"] as? Bool == true
-                    // One browser sign-in owns the SSO session, not just its
-                    // selected account/role. Fence every related renewal before
-                    // authentication so old exports cannot overwrite new access.
-                    let sessionKey = try self.sessionKey(for: profile)
-                    if restart {
-                        guard profile.kind == "sso", sessionKey != nil, try self.configuration.resolvedSSOSessionName(for: profile) != nil else {
-                            throw PeerFailure("Only an AWS SSO profile that uses a named sso-session can restart its session.")
+                    let context: SharedAWSSignInContext
+                    if payload["ssoSession"] != nil {
+                        // Signs in to the session itself. It may have no
+                        // profiles yet, and no profile starts sharing.
+                        guard payload["profileId"] == nil, payload["descriptor"] == nil, let name = payload["ssoSession"] as? String, AWSProfileDescriptor.validName(name),
+                              let session = try self.configuration.ssoSessions().first(where: { $0.name == name }) else {
+                            throw PeerFailure("This AWS sign-in is no longer in your AWS configuration.")
                         }
-                    }
-                    self.signInRenewalGeneration &+= 1
-                    let renewalGeneration = self.signInRenewalGeneration
-                    for candidate in try self.localProfiles() where candidate.id == profile.id || (sessionKey != nil && (try? self.sessionKey(for: candidate)) == sessionKey) {
-                        self.cancelRefresh(candidate.id)
-                        // Browser progress is separate from credential proof.
-                        // Retain prior verified access and confirmed failures
-                        // until successful authentication or a real new check.
-                    }
-                    guard self.jobs.count < 4 else {
-                        throw PeerFailure("AWS is renewing other profiles. Try Sign In again in a moment.")
-                    }
-                    // New enrollment remains explicit and happens only after
-                    // authentication succeeds, never from a sibling profile.
-                    let config = try self.configuration.prepareBackingConfig(profile)
-                    let executable = try SharedAWSCLI.executable(root: self.root)
-                    let environment = try SharedAWSCLI.environment(root: self.root, config: config)
-                    let attempt = UUID().uuidString
-                    // Evidence about the session before this sign-in decides
-                    // whether its completion starts a new, full-length session.
-                    let before = sessionKey.map { self.sessionEvidence($0, profile: profile) } ?? (ended: false, missing: false)
-                    let context = SharedAWSSignInContext(profile: profile, key: "signin:" + profile.id, attempt: attempt, sessionKey: sessionKey,
-                                                         renewalGeneration: renewalGeneration, executable: executable, environment: environment,
-                                                         endedBefore: before.ended, missingBefore: before.missing)
-                    self.signInProfile = profile.id; self.signInAttempt = attempt; self.signInSessionKey = sessionKey
-                    if restart && !before.missing {
-                        self.phase = Self.restartPhase
-                        self.notify()
-                        self.beginRestart(context)
+                        context = try self.prepareSignIn(session: session, restart: restart)
                     } else {
-                        try self.launchLogin(context, fresh: before.ended || before.missing)
+                        let profile = try self.profile(payload, allowingSignInDescriptor: true)
+                        context = try self.prepareSignIn(profile: profile, enroll: payload["enroll"] as? Bool != false, restart: restart)
                     }
-                    reply(["accepted": true, "signInAttempt": attempt])
+                    try self.beginSignIn(context, restart: restart)
+                    reply(["accepted": true, "signInAttempt": context.attempt])
                 case "aws.session.configure":
                     // The SSO session identifier is the catalog's ssoSessions id.
                     // "ssoSessionId" is accepted too because peer requests also
@@ -520,7 +529,8 @@ final class SharedAWSService {
                     guard let id = (payload["ssoSessionId"] ?? payload["sessionId"]) as? String, Self.validID(id) else {
                         throw PeerFailure("Choose an AWS SSO session.")
                     }
-                    guard self.sessionGroups(try self.localProfiles())[id] != nil else {
+                    guard try self.sessionGroups(try self.localProfiles())[id] != nil ||
+                            self.configuration.ssoSessions().contains(where: { Self.sessionKey($0) == id }) else {
                         throw PeerFailure("This AWS SSO session is no longer configured on this Mac.")
                     }
                     var record = self.document.sessions?[id] ?? SharedAWSSessionRecord()
@@ -569,25 +579,116 @@ final class SharedAWSService {
                     reply(["accepted": true])
                 case "aws.remove":
                     let profile = try self.profile(payload)
-                    if self.signInProfile == profile.id { self.cancelSignIn() }
-                    let previous = self.document.sources.removeValue(forKey: profile.id)
-                    do { try self.save() }
-                    catch { self.document.sources[profile.id] = previous; throw error }
-                    try self.store.withdraw(profile.id)
-                    self.sourceStatus.removeValue(forKey: profile.id)
-                    self.sourceChecks.removeValue(forKey: profile.id)
-                    self.cancelRefresh(profile.id)
-                    var incomplete = false
-                    for installation in try self.configuration.installations() where installation.descriptor.id == profile.id {
-                        do { try self.configuration.restore(installation) }
-                        catch { incomplete = true }
-                    }
-                    if self.signInProfile == nil { self.phase = "" }
-                    if incomplete {
+                    guard try self.removeAccess(profile) else {
                         self.notify()
                         throw PeerFailure("Sharing from this Mac has stopped. Some edited or unavailable profile names could not be restored safely; other names were restored where possible. Your configuration changes were kept.")
                     }
                     self.notify(); reply(try self.snapshotCatalog())
+                case "aws.signIn.save":
+                    try self.requireEditable()
+                    guard let name = payload["name"] as? String, let startURL = payload["startURL"] as? String, let region = payload["region"] as? String else {
+                        throw PeerFailure("Enter a name, start URL and AWS Region for this sign-in.")
+                    }
+                    let session = AWSSSOSessionReference(name: name.trimmingCharacters(in: .whitespacesAndNewlines), startURL: Self.normalizedStartURL(startURL),
+                                                         region: region.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+                    guard AWSProfileDescriptor.validName(session.name) else { throw PeerFailure("Enter a name for this sign-in. It cannot contain square brackets.") }
+                    guard AWSSSOSessionReference.validStartURL(session.startURL) else { throw PeerFailure("Enter your AWS access portal URL, starting with https://.") }
+                    guard AWSSSOSessionReference.validRegion(session.region) else { throw PeerFailure("Enter the AWS Region of your IAM Identity Center, such as us-east-1.") }
+                    guard let key = Self.sessionKey(session) else { throw PeerFailure("Enter a name, start URL and AWS Region for this sign-in.") }
+                    if payload["id"] != nil {
+                        guard let id = payload["id"] as? String, Self.validID(id) else { throw PeerFailure("Choose an AWS sign-in to edit.") }
+                        try self.editSignIn(id, to: session, key: key)
+                    } else { try self.configuration.createSSOSession(session) }
+                    self.notify()
+                    var result = try self.snapshotCatalog(); result["signInId"] = key; reply(result)
+                case "aws.signIn.delete":
+                    try self.requireEditable()
+                    guard let id = payload["id"] as? String, Self.validID(id), payload["deleteProfiles"] == nil || Self.isBoolean(payload["deleteProfiles"]) else {
+                        throw PeerFailure("Choose an AWS sign-in to remove.")
+                    }
+                    try self.deleteSignIn(id, deleteProfiles: payload["deleteProfiles"] as? Bool == true)
+                    self.notify(); reply(try self.snapshotCatalog())
+                case "aws.profile.add":
+                    try self.requireEditable()
+                    guard let id = payload["signInId"] as? String, Self.validID(id), let items = payload["profiles"] as? [[String: Any]], !items.isEmpty else {
+                        throw PeerFailure("Choose at least one account and role to add.")
+                    }
+                    guard let session = try self.ssoSignIn(id) else { throw PeerFailure("Choose an AWS SSO sign-in to add profiles to.") }
+                    let profiles = try items.map { item -> AWSNewSSOProfile in
+                        guard let name = item["name"] as? String, let account = item["accountId"] as? String, let role = item["roleName"] as? String,
+                              item["region"] == nil || item["region"] is String else { throw PeerFailure("Each new profile needs a name, an account and a role.") }
+                        return AWSNewSSOProfile(name: name.trimmingCharacters(in: .whitespacesAndNewlines), accountID: account, roleName: role,
+                                                region: (item["region"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+                    }
+                    guard try self.configuration.discover().count + profiles.count <= AWSProfileConfiguration.maximumProfiles else {
+                        throw PeerFailure("This Mac supports up to 128 AWS profiles. Delete some before adding more.")
+                    }
+                    let added = try self.configuration.addSSOProfiles(profiles, session: session)
+                    self.enqueueAccessChecks(added.map(\.id), force: true)
+                    self.notify(); reply(try self.snapshotCatalog())
+                case "aws.console.add":
+                    try self.requireEditable()
+                    guard let rawName = payload["name"] as? String, let rawRegion = payload["region"] as? String else { throw PeerFailure("Enter a profile name and an AWS Region.") }
+                    let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines), region = rawRegion.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    guard AWSProfileDescriptor.validName(name) else { throw PeerFailure("Enter a profile name. It cannot contain square brackets.") }
+                    guard AWSSSOSessionReference.validRegion(region) else { throw PeerFailure("Enter an AWS Region, such as us-east-1.") }
+                    guard try !self.configuration.configuredProfiles().contains(where: { $0.name == name }),
+                          try !self.configuration.installations().contains(where: { $0.targetName == name }) else {
+                        throw PeerFailure("A profile named \(name) already exists. Choose another name.")
+                    }
+                    guard try self.configuration.discover().count < AWSProfileConfiguration.maximumProfiles else {
+                        throw PeerFailure("This Mac supports up to 128 AWS profiles. Delete some before adding more.")
+                    }
+                    guard self.jobs.count < 4 else { throw PeerFailure("AWS is renewing other profiles. Try again in a moment.") }
+                    self.signInRenewalGeneration &+= 1
+                    let executable = try SharedAWSCLI.executable(root: self.root)
+                    let file = try self.configuration.preparePendingLoginConfig(name: name, region: region)
+                    let context: SharedAWSSignInContext
+                    do {
+                        let id = AWSProfileDescriptor.hash(Data(("console-add:" + name).utf8))
+                        context = SharedAWSSignInContext(id: id, profile: nil, session: nil, refreshProfile: nil, enroll: false,
+                                                         arguments: ["login", "--profile", name],
+                                                         pendingLogin: SharedAWSPendingLogin(file: file, name: name, region: region),
+                                                         key: "signin:" + id, attempt: UUID().uuidString, sessionKey: nil,
+                                                         renewalGeneration: self.signInRenewalGeneration, executable: executable,
+                                                         environment: try SharedAWSCLI.environment(root: self.root, config: file),
+                                                         endedBefore: false, missingBefore: false)
+                        try self.beginSignIn(context, restart: false)
+                    } catch { self.configuration.removePendingLoginConfig(file); self.pendingLogin = nil; throw error }
+                    reply(["accepted": true, "signInAttempt": context.attempt, "profileName": name])
+                case "aws.profile.update":
+                    try self.requireEditable()
+                    guard let id = payload["profileId"] as? String, Self.validID(id), let name = payload["name"] as? String,
+                          let changes = payload["changes"] as? [String: Any], Set(changes.keys).isSubset(of: ["name", "region", "accountId", "roleName"]),
+                          changes.values.allSatisfy({ $0 is String }) else { throw PeerFailure("Choose an AWS profile and the settings to change.") }
+                    try self.updateProfile(id: id, name: name, changes: changes.compactMapValues { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) })
+                    self.notify(); reply(try self.snapshotCatalog())
+                case "aws.profile.delete":
+                    try self.requireEditable()
+                    guard let id = payload["profileId"] as? String, Self.validID(id), let name = payload["name"] as? String else { throw PeerFailure("Choose an AWS profile to delete.") }
+                    try self.deleteProfile(id: id, name: name)
+                    self.notify(); reply(try self.snapshotCatalog())
+                case "aws.sso.directory":
+                    guard let id = payload["id"] as? String, Self.validID(id) else { throw PeerFailure("Choose an AWS SSO sign-in.") }
+                    guard let session = try self.ssoSignIn(id) else { throw PeerFailure("This sign-in is no longer in your AWS configuration.") }
+                    guard self.signInSessionKey != id else { reply(["error": "Finish signing in, then list your accounts again.", "code": "signInRequired"]); return }
+                    guard self.directoryRequests.count < 2 else { reply(["error": "AWS is already listing accounts. Try again in a moment.", "code": "failed"]); return }
+                    let configured = try self.configuration.configuredProfiles()
+                    let existing: [[String: Any]] = configured.compactMap { item in
+                        guard let descriptor = item.descriptor, descriptor.kind == "sso", (try? self.sessionKey(for: descriptor)) == id else { return nil }
+                        return ["accountId": descriptor.accountID, "roleName": descriptor.roleName, "profileName": item.name]
+                    }
+                    let members = (self.sessionGroups(try self.localProfiles())[id] ?? []).filter { member in configured.contains { $0.descriptor == member } }
+                    self.listDirectory(session, key: id, refreshWith: members.first) { result in
+                        switch result {
+                        case .success(let listing):
+                            reply(["accounts": listing.accounts.map { ["accountId": $0.id, "accountName": $0.name, "email": $0.email, "roles": $0.roles] },
+                                   "existing": existing, "truncated": listing.truncated])
+                        case .failure(.signInRequired): reply(["error": "Sign in to list your accounts and roles.", "code": "signInRequired"])
+                        case .failure(.network): reply(["error": "AWS could not be reached. Check your connection and try again.", "code": "network"])
+                        case .failure(.failed): reply(["error": "AWS did not return your accounts and roles. Try again.", "code": "failed"])
+                        }
+                    }
                 case "aws.credentials":
                     guard let id = payload["profileId"] as? String, Self.validID(id) else { throw PeerFailure("Choose a configured AWS profile.") }
                     do {
@@ -630,6 +731,7 @@ final class SharedAWSService {
             let sessions = (document.sessions ?? [:]).filter { Self.validID($0.key) && $0.value.valid }
             document.sessions = sessions.isEmpty ? nil : (sessions.count <= Self.maximumSessionRecords ? sessions : nil)
         }
+        configuration.removeStalePendingLogins()
         loaded = true
     }
     private func save() throws {
@@ -677,6 +779,15 @@ final class SharedAWSService {
         let data = try JSONSerialization.data(withJSONObject: [profile.ssoStartURL, profile.ssoRegion, name])
         return AWSProfileDescriptor.hash(data)
     }
+    private static func sessionKey(_ session: AWSSSOSessionReference) -> String? {
+        (try? JSONSerialization.data(withJSONObject: [session.startURL, session.region, session.name])).map(AWSProfileDescriptor.hash)
+    }
+    // A pasted portal URL often ends in "#" or "#/". Neither is part of it.
+    private static func normalizedStartURL(_ value: String) -> String {
+        var text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        for suffix in ["#/", "#"] where text.hasSuffix(suffix) { text = String(text.dropLast(suffix.count)) }
+        return text
+    }
     private func isSigningIn(_ profile: AWSProfileDescriptor) -> Bool {
         guard signInProfile != nil else { return false }
         if profile.id == signInProfile { return true }
@@ -689,7 +800,81 @@ final class SharedAWSService {
         // newer browser login starts. It must not clear that new operation.
         let command = jobs.removeValue(forKey: "signin:" + id)
         signInProfile = nil; signInAttempt = nil; signInSessionKey = nil
+        if let pendingLogin { configuration.removePendingLoginConfig(pendingLogin.file) }
+        pendingLogin = nil
         command?.cancel()
+    }
+    // One browser sign-in owns the SSO session, not just its selected
+    // account/role. Fence every related renewal before authentication so old
+    // exports cannot overwrite new access.
+    private func fenceSignIn(profileID: String?, sessionKey: String?) throws -> UInt64 {
+        signInRenewalGeneration &+= 1
+        for candidate in try localProfiles() where candidate.id == profileID || (sessionKey != nil && (try? self.sessionKey(for: candidate)) == sessionKey) {
+            cancelRefresh(candidate.id)
+            // Browser progress is separate from credential proof.
+            // Retain prior verified access and confirmed failures
+            // until successful authentication or a real new check.
+        }
+        return signInRenewalGeneration
+    }
+    private func prepareSignIn(profile: AWSProfileDescriptor, enroll: Bool, restart: Bool) throws -> SharedAWSSignInContext {
+        let enrolls = enroll || document.sources[profile.id] != nil
+        guard !enrolls || document.sources[profile.id] != nil || document.sources.count < Self.maximumLocalSources else {
+            throw PeerFailure("Share up to 16 AWS profiles from this Mac. Stop sharing one before adding another.")
+        }
+        let sessionKey = try self.sessionKey(for: profile)
+        if restart {
+            guard profile.kind == "sso", sessionKey != nil, try configuration.resolvedSSOSessionName(for: profile) != nil else {
+                throw PeerFailure("Only an AWS SSO profile that uses a named sso-session can restart its session.")
+            }
+        }
+        let renewalGeneration = try fenceSignIn(profileID: profile.id, sessionKey: sessionKey)
+        guard jobs.count < 4 else { throw PeerFailure("AWS is renewing other profiles. Try Sign In again in a moment.") }
+        // New enrollment remains explicit and happens only after
+        // authentication succeeds, never from a sibling profile.
+        let config = try configuration.prepareBackingConfig(profile)
+        let executable = try SharedAWSCLI.executable(root: root)
+        let environment = try SharedAWSCLI.environment(root: root, config: config)
+        let session = configuration.sessionReference(for: profile)
+        // Evidence about the session before this sign-in decides
+        // whether its completion starts a new, full-length session.
+        var before = (ended: false, missing: false)
+        if let sessionKey, let session { before = sessionEvidence(sessionKey, session: session, including: profile.id) }
+        return SharedAWSSignInContext(id: profile.id, profile: profile, session: session, refreshProfile: profile, enroll: enrolls,
+                                      arguments: try configuration.loginArguments(for: profile), pendingLogin: nil,
+                                      key: "signin:" + profile.id, attempt: UUID().uuidString, sessionKey: sessionKey,
+                                      renewalGeneration: renewalGeneration, executable: executable, environment: environment,
+                                      endedBefore: before.ended, missingBefore: before.missing)
+    }
+    private func prepareSignIn(session: AWSSSOSessionReference, restart: Bool) throws -> SharedAWSSignInContext {
+        guard let sessionKey = Self.sessionKey(session) else { throw PeerFailure("This AWS sign-in is no longer in your AWS configuration.") }
+        let configured = try configuration.discover()
+        let member = (sessionGroups(try localProfiles())[sessionKey] ?? []).first { configured.contains($0) }
+        if restart {
+            guard member != nil else { throw PeerFailure("Add a profile to this sign-in before restarting its session.") }
+        }
+        let renewalGeneration = try fenceSignIn(profileID: nil, sessionKey: sessionKey)
+        guard jobs.count < 4 else { throw PeerFailure("AWS is renewing other profiles. Try Sign In again in a moment.") }
+        let config = try member.map { try configuration.prepareBackingConfig($0) } ?? configuration.prepareSessionBackingConfig(session)
+        let executable = try SharedAWSCLI.executable(root: root)
+        let environment = try SharedAWSCLI.environment(root: root, config: config)
+        let before = sessionEvidence(sessionKey, session: session, including: nil)
+        return SharedAWSSignInContext(id: sessionKey, profile: nil, session: session, refreshProfile: member, enroll: false,
+                                      arguments: ["sso", "login", "--sso-session", session.name], pendingLogin: nil,
+                                      key: "signin:" + sessionKey, attempt: UUID().uuidString, sessionKey: sessionKey,
+                                      renewalGeneration: renewalGeneration, executable: executable, environment: environment,
+                                      endedBefore: before.ended, missingBefore: before.missing)
+    }
+    private func beginSignIn(_ context: SharedAWSSignInContext, restart: Bool) throws {
+        signInProfile = context.id; signInAttempt = context.attempt; signInSessionKey = context.sessionKey
+        pendingLogin = context.pendingLogin
+        if restart && !context.missingBefore {
+            phase = Self.restartPhase
+            notify()
+            beginRestart(context)
+        } else {
+            try launchLogin(context, fresh: context.endedBefore || context.missingBefore)
+        }
     }
     private func refreshSignedInSources(_ ids: [String], generation: UInt64) {
         guard generation == signInRenewalGeneration, let id = ids.first else { return }
@@ -704,58 +889,20 @@ final class SharedAWSService {
     // Launches the browser sign-in itself. `fresh` records that completing it
     // starts a new Identity Center session rather than reusing an active one.
     private func launchLogin(_ context: SharedAWSSignInContext, fresh: Bool) throws {
-        let profile = context.profile, key = context.key, sessionKey = context.sessionKey
-        let renewalGeneration = context.renewalGeneration
+        let key = context.key
         let command = SharedAWSCommand(queue: queue)
         jobs[key] = command
-        phase = profile.kind == "sso" ? "Complete AWS sign-in in your browser. This signs in all profiles using this SSO session on this Mac." : "Complete AWS sign-in in your browser on this Mac."
+        phase = context.session != nil ? "Complete AWS sign-in in your browser. This signs in all profiles using this SSO session on this Mac." : "Complete AWS sign-in in your browser on this Mac."
         notify()
         do {
-            try command.start(executable: context.executable, arguments: try configuration.loginArguments(for: profile),
+            try command.start(executable: context.executable, arguments: context.arguments,
                               environment: context.environment, timeout: 600, capture: false) { [weak self, weak command] result in
                 guard let self, let command, self.jobs[key] === command else { return }
                 self.jobs.removeValue(forKey: key); self.signInProfile = nil; self.signInAttempt = nil; self.signInSessionKey = nil
+                self.pendingLogin = nil
+                defer { if let pending = context.pendingLogin { self.configuration.removePendingLoginConfig(pending.file) } }
                 switch result {
-                case .success:
-                    do {
-                        let authenticationState = profile.kind == "sso" ? self.configuration.authenticationStatus(for: profile)["state"] as? String : nil
-                        if profile.kind != "sso" || authenticationState == "current" {
-                            if self.sourceChecks[profile.id]?.state == .signInRequired { self.sourceChecks.removeValue(forKey: profile.id) }
-                            for candidate in try self.localProfiles() where sessionKey != nil && (try? self.sessionKey(for: candidate)) == sessionKey {
-                                if self.sourceChecks[candidate.id]?.state == .signInRequired { self.sourceChecks.removeValue(forKey: candidate.id) }
-                            }
-                            if let sessionKey, fresh {
-                                var record = self.document.sessions?[sessionKey] ?? SharedAWSSessionRecord()
-                                record.signedInAt = Date().timeIntervalSince1970; record.fresh = true; record.endedAt = nil
-                                self.setSession(sessionKey, record)
-                            }
-                        }
-                        _ = try self.saveSource(profile, forceRenewal: true)
-                        let related = Array(self.document.sources.values).filter {
-                            $0.descriptor.id == profile.id || (sessionKey != nil && (try? self.sessionKey(for: $0.descriptor)) == sessionKey)
-                        }.map { $0.descriptor.id }
-                        for id in related {
-                            self.document.sources[id]?.lastAttempt = 0
-                            self.document.sources[id]?.lastExpiry = 0
-                            self.document.sources[id]?.failed = false
-                        }
-                        try self.save()
-                        if profile.kind == "sso" {
-                            let state = authenticationState
-                            if state == "current" {
-                                self.phase = "SSO session signed in. Its profiles can renew access on this Mac."
-                            } else if state == "expired" || state == "missing" {
-                                self.phase = "AWS sign-in finished, but this SSO session still needs sign-in. Choose Sign In again. Cached profile access is kept until it expires."
-                            } else {
-                                self.phase = "AWS sign-in finished, but its SSO status could not be verified. Check the session status before relying on renewal."
-                            }
-                        } else {
-                            self.phase = "Signed in. Your approved Macs receive renewed credentials when connected."
-                        }
-                        self.refreshSignedInSources(related, generation: renewalGeneration)
-                    } catch {
-                        self.phase = "AWS sign-in finished locally, but sharing could not be saved. Open AWS Access and try again."
-                    }
+                case .success: self.finishSignIn(context, fresh: fresh)
                 case .failure:
                     self.phase = "AWS sign-in did not finish. Try Sign In again. Existing cached profile access is kept until it expires."
                 }
@@ -763,9 +910,77 @@ final class SharedAWSService {
             }
         } catch {
             if jobs[key] === command { jobs.removeValue(forKey: key) }
-            if signInAttempt == context.attempt { signInProfile = nil; signInAttempt = nil; signInSessionKey = nil }
+            if signInAttempt == context.attempt {
+                signInProfile = nil; signInAttempt = nil; signInSessionKey = nil; pendingLogin = nil
+                if let pending = context.pendingLogin { configuration.removePendingLoginConfig(pending.file) }
+            }
             command.cancel()
             throw error
+        }
+    }
+
+    // Records what a completed browser sign-in established, renews the
+    // sources that depend on it, and checks its other profiles once.
+    private func finishSignIn(_ context: SharedAWSSignInContext, fresh: Bool) {
+        let profile = context.profile, sessionKey = context.sessionKey
+        if let pending = context.pendingLogin {
+            do {
+                let added = try configuration.completePendingLogin(pending.file, name: pending.name, region: pending.region)
+                recordLoginStart(added.id)
+                phase = "Signed in. The profile \(pending.name) was added."
+                signInStates[added.id] = "signedIn"
+                enqueueAccessChecks([added.id], force: true)
+            } catch {
+                phase = (error as? PeerFailure)?.message ?? "AWS sign-in finished, but the profile could not be added. Try again."
+            }
+            return
+        }
+        do {
+            let authenticationState: String?
+            if let profile { authenticationState = profile.kind == "sso" ? configuration.authenticationStatus(for: profile)["state"] as? String : nil }
+            else if let session = context.session {
+                let cache = configuration.ssoSessionCacheStatus(for: session)
+                authenticationState = !cache.present ? "missing" : !cache.readable ? "unknown" : cache.accessTokenCurrent ? "current" : "expired"
+            } else { authenticationState = nil }
+            let signedIn = context.session == nil || authenticationState == "current"
+            let members = try localProfiles().filter { $0.id == profile?.id || (sessionKey != nil && (try? self.sessionKey(for: $0)) == sessionKey) }
+            if signedIn {
+                for id in Set(members.map(\.id) + [profile?.id].compactMap { $0 }) where sourceChecks[id]?.state == .signInRequired { sourceChecks.removeValue(forKey: id) }
+                if let sessionKey, fresh {
+                    var record = document.sessions?[sessionKey] ?? SharedAWSSessionRecord()
+                    record.signedInAt = Date().timeIntervalSince1970; record.fresh = true; record.endedAt = nil
+                    setSession(sessionKey, record)
+                }
+                if let profile, profile.kind == "login" { recordLoginStart(profile.id) }
+                signInStates[context.id] = "signedIn"
+            }
+            if let profile, context.enroll { _ = try saveSource(profile, forceRenewal: true) }
+            let related = Array(document.sources.values).filter {
+                $0.descriptor.id == profile?.id || (sessionKey != nil && (try? self.sessionKey(for: $0.descriptor)) == sessionKey)
+            }.map { $0.descriptor.id }
+            for id in related {
+                document.sources[id]?.lastAttempt = 0
+                document.sources[id]?.lastExpiry = 0
+                document.sources[id]?.failed = false
+            }
+            try save()
+            if context.session != nil {
+                if authenticationState == "current" {
+                    phase = "SSO session signed in. Its profiles can renew access on this Mac."
+                } else if authenticationState == "expired" || authenticationState == "missing" {
+                    phase = "AWS sign-in finished, but this SSO session still needs sign-in. Choose Sign In again. Cached profile access is kept until it expires."
+                } else {
+                    phase = "AWS sign-in finished, but its SSO status could not be verified. Check the session status before relying on renewal."
+                }
+            } else {
+                phase = related.isEmpty ? "Signed in." : "Signed in. Your approved Macs receive renewed credentials when connected."
+            }
+            refreshSignedInSources(related, generation: context.renewalGeneration)
+            // Every other profile of this sign-in is checked once, without
+            // sharing it. Sources were just renewed above.
+            if signedIn { enqueueAccessChecks(members.map(\.id).filter { !related.contains($0) }, force: true) }
+        } catch {
+            phase = "AWS sign-in finished locally, but sharing could not be saved. Open AWS Access and try again."
         }
     }
 
@@ -784,7 +999,7 @@ final class SharedAWSService {
             // command's forced-kill window so nothing is left behind.
             workQueue.asyncAfter(deadline: .now() + 3) { try? FileManager.default.removeItem(at: sandbox) }
         }
-        let profile = context.profile, key = context.key
+        let key = context.key
         func current(_ command: SharedAWSCommand?) -> Bool {
             command != nil && jobs[key] === command && signInAttempt == context.attempt
         }
@@ -796,6 +1011,7 @@ final class SharedAWSService {
                 notify()
             }
         }
+        guard let session = context.session, let profile = context.refreshProfile else { proceed(restarted: false); return }
         var environment = context.environment
         let cache = sandbox.appendingPathComponent(".aws/sso/cache")
         do {
@@ -803,7 +1019,7 @@ final class SharedAWSService {
             for path in [".aws", ".aws/sso", ".aws/sso/cache"] {
                 try FileManager.default.createDirectory(at: sandbox.appendingPathComponent(path), withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             }
-            guard try configuration.copySSOSessionCache(for: profile, into: cache) else {
+            guard try configuration.copySSOSessionCache(for: session, into: cache) else {
                 cleanup(); proceed(restarted: false); return
             }
             environment["HOME"] = sandbox.path
@@ -833,7 +1049,7 @@ final class SharedAWSService {
                         // The server-side session is over. Remove only this
                         // session's stale local token so status cannot report
                         // it as signed in while the new sign-in is pending.
-                        try? self.configuration.removeSSOSessionCache(for: profile)
+                        try? self.configuration.removeSSOSessionCache(for: session)
                         proceed(restarted: true)
                     }
                 } catch { cleanup(); proceed(restarted: false) }
@@ -874,10 +1090,25 @@ final class SharedAWSService {
             sourceChecks[id].map { $0.state == .signInRequired && $0.checkedAt >= since } ?? false
         }
     }
-    private func sessionEvidence(_ key: String, profile: AWSProfileDescriptor) -> (ended: Bool, missing: Bool) {
+    private func sessionEvidence(_ key: String, session: AWSSSOSessionReference, including id: String?) -> (ended: Bool, missing: Bool) {
         let members = (try? localProfiles()).map { sessionGroups($0)[key] ?? [] } ?? []
-        let ids = Set(members.map(\.id) + [profile.id])
-        return (confirmedEnded(key, profileIDs: ids), !configuration.ssoSessionCacheStatus(for: profile).present)
+        let ids = Set(members.map(\.id) + [id].compactMap { $0 })
+        return (confirmedEnded(key, profileIDs: ids), !configuration.ssoSessionCacheStatus(for: session).present)
+    }
+    // A console login has no session of its own to time. Its record only
+    // notes when this Mac saw it start and when a check found it over.
+    private func recordLoginStart(_ id: String) {
+        var record = document.sessions?[id] ?? SharedAWSSessionRecord()
+        record.signedInAt = Date().timeIntervalSince1970; record.fresh = true; record.endedAt = nil
+        setSession(id, record)
+        try? save()
+    }
+    private func recordLoginEnd(_ profile: AWSProfileDescriptor) {
+        var record = document.sessions?[profile.id] ?? SharedAWSSessionRecord()
+        guard !record.ended else { return }
+        record.endedAt = Date().timeIntervalSince1970
+        setSession(profile.id, record)
+        try? save()
     }
     // An observed end is an upper bound on the session length, so learning
     // only ever shortens the expected duration, in whole 15 minute steps.
@@ -947,13 +1178,15 @@ final class SharedAWSService {
         let profiles = try local.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }
         let groups = sessionGroups(local)
         reconcileSessions(groups)
+        reconcileLogins(local)
         var authentication: [String: [String: Any]] = [:]
         for profile in local where authentication[profile.id] == nil {
             var status = configuration.authenticationStatus(for: profile)
             if let key = try? sessionKey(for: profile) { status["sessionId"] = key }
             authentication[profile.id] = status
         }
-        let ssoSessions = ssoSessionCatalog(groups)
+        let signIns = self.signIns(local: local, groups: groups)
+        noteSignInStates(signIns)
         let installed: [[String: Any]] = try configuration.installations().map {
             ["profileId": $0.descriptor.id, "targetName": $0.targetName, "source": document.sources[$0.descriptor.id] != nil,
              "descriptor": try JSONSerialization.jsonObject(with: JSONEncoder().encode($0.descriptor))]
@@ -974,46 +1207,421 @@ final class SharedAWSService {
                 sourceChecks.removeValue(forKey: id)
             }
         }
-        return ["profiles": profiles, "accounts": accounts, "installed": installed,
+        let editability = configuration.editability()
+        var result: [String: Any] = ["profiles": profiles, "accounts": accounts, "installed": installed,
                 "configuredProfileIDs": Array(Set(try configuration.discover().map(\.id))).sorted(),
                 "localProfileNames": try configuration.configuredNames(),
                 "phase": phase, "sourceStatus": sourceStatus, "signInProfile": signInProfile ?? "", "signInAttempt": signInAttempt ?? "",
                 "signInProfiles": Array(Set(local.filter { isSigningIn($0) }.map(\.id))).sorted(),
                 "authentication": authentication,
-                "ssoSessions": ssoSessions,
+                "ssoSessions": ssoSessionCatalog(signIns),
+                "signIns": signIns.map(\.entry),
+                "configWritable": editability.writable, "configIssue": editability.issue,
                 "sourceChecks": sourceChecks.mapValues(\.metadata),
                 "sources": document.sources.keys.sorted()]
+        // A console-login profile being added has no profile yet. Its browser
+        // sign-in is reported here so a window can show and cancel it.
+        if let pendingLogin, let signInProfile, let signInAttempt {
+            result["pendingSignIn"] = ["id": signInProfile, "kind": "console", "name": pendingLogin.name, "attempt": signInAttempt]
+        }
+        return result
     }
-    // One entry per SSO sign-in session. Metadata only: token values never
-    // leave AWSProfileConfiguration. Unknown times are omitted, not null.
-    private func ssoSessionCatalog(_ groups: [String: [AWSProfileDescriptor]]) -> [[String: Any]] {
+
+    // The sign-ins on this Mac: each SSO session (named, legacy, or named but
+    // without profiles yet) and each console-login profile. Metadata only:
+    // token values never leave AWSProfileConfiguration. Unknown times are
+    // omitted, not null.
+    private func signIns(local: [AWSProfileDescriptor], groups: [String: [AWSProfileDescriptor]]) -> [SharedAWSSignIn] {
+        let native = Set(((try? configuration.configuredProfiles()) ?? []).compactMap { $0.descriptor?.id })
+        let writable = configuration.editability().writable
+        var named: [String: AWSSSOSessionReference] = [:]
+        for session in (try? configuration.ssoSessions()) ?? [] {
+            if let key = Self.sessionKey(session) { named[key] = session }
+        }
         var files: [URL] = []
-        var entries: [[String: Any]] = []
-        for (key, profiles) in groups {
-            guard let first = profiles.first else { continue }
-            let name = (try? configuration.resolvedSSOSessionName(for: first)) ?? ""
-            let cache = configuration.ssoSessionCacheStatus(for: first)
-            if let file = configuration.ssoSessionCacheFile(for: first) { files.append(file) }
-            let record = document.sessions?[key] ?? SharedAWSSessionRecord()
+        var result: [SharedAWSSignIn] = []
+        for key in Set(groups.keys).union(named.keys) {
+            let profiles = groups[key] ?? []
+            guard let session = named[key] ?? profiles.first.flatMap({ configuration.sessionReference(for: $0) }) else { continue }
             let ids = Array(Set(profiles.map(\.id))).sorted()
+            let cache = configuration.ssoSessionCacheStatus(for: session)
+            files.append(configuration.ssoSessionCacheFile(for: session))
+            let record = document.sessions?[key] ?? SharedAWSSessionRecord()
             let state: String
             if signInSessionKey == key { state = "signingIn" }
             else if !cache.present || confirmedEnded(key, profileIDs: Set(ids)) { state = "signedOut" }
             else if cache.readable && (cache.hasRefreshToken || cache.accessTokenCurrent) { state = "signedIn" }
             else { state = "unknown" }
-            var entry: [String: Any] = ["id": key, "name": name, "startURL": first.ssoStartURL, "profileIds": ids, "state": state,
-                                        "duration": record.duration, "durationSource": record.durationSource,
-                                        "canRestart": !name.isEmpty && state == "signedIn"]
+            let configured = named[key] != nil
+            // A session in the user's configuration signs in by name and never
+            // starts sharing a profile. Others sign in through a profile.
+            let start: [String: Any]
+            if configured { start = ["ssoSession": session.name] }
+            else {
+                let preferred = ids.first { document.sources[$0] != nil } ?? ids.first ?? ""
+                start = document.sources[preferred] != nil ? ["profileId": preferred] : ["profileId": preferred, "enroll": false]
+            }
+            let restartable = !session.name.isEmpty && state == "signedIn" && (!configured || ids.contains(where: native.contains))
+            let editable = writable && (configured || (session.name.isEmpty && !ids.isEmpty && ids.allSatisfy(native.contains)))
+            var entry: [String: Any] = ["id": key, "kind": "sso", "name": session.name, "detail": URLComponents(string: session.startURL)?.host ?? "",
+                                        "startURL": session.startURL, "region": session.region, "profileIds": ids, "state": state,
+                                        "endIsEstimate": true, "duration": record.duration, "durationSource": record.durationSource,
+                                        "canRestart": restartable, "canConfigure": true, "editable": editable, "start": start]
             if let start = record.signedInAt { entry["signedInAt"] = start; entry["expectedEnd"] = start + record.duration }
             if let ended = record.endedAt { entry["endedAt"] = ended }
-            entries.append(entry)
+            result.append(SharedAWSSignIn(id: key, kind: "sso", state: state, profiles: profiles, entry: entry))
+        }
+        var seen: Set<String> = []
+        for profile in local where profile.kind == "login" && seen.insert(profile.id).inserted {
+            let cache = configuration.loginCacheStatus(for: profile)
+            if let file = configuration.loginCacheFile(for: profile) { files.append(file) }
+            let record = document.sessions?[profile.id]
+            let state: String
+            if signInProfile == profile.id { state = "signingIn" }
+            else if !cache.present || confirmedEnded(profile.id, profileIDs: [profile.id]) { state = "signedOut" }
+            else if cache.readable && (cache.refreshable || cache.credentialsCurrent) { state = "signedIn" }
+            else { state = "unknown" }
+            let resource = profile.loginSession.split(separator: ":", maxSplits: 5, omittingEmptySubsequences: false).last.map(String.init) ?? ""
+            let start: [String: Any] = document.sources[profile.id] != nil ? ["profileId": profile.id] : ["profileId": profile.id, "enroll": false]
+            // AWS CLI stores only 15 minute credentials and refresh material
+            // for a console login, not when the login itself ends. No end
+            // time is reported rather than guessing one.
+            var entry: [String: Any] = ["id": profile.id, "kind": "console", "name": profile.name,
+                                        "detail": resource.split(separator: "/").last.map(String.init) ?? resource,
+                                        "startURL": "", "region": "", "profileIds": [profile.id], "state": state, "endIsEstimate": false,
+                                        "canRestart": false, "canConfigure": false, "editable": writable && native.contains(profile.id), "start": start]
+            if state == "signedIn", let start = record?.signedInAt { entry["signedInAt"] = start }
+            if record?.ended == true, let ended = record?.endedAt { entry["endedAt"] = ended }
+            result.append(SharedAWSSignIn(id: profile.id, kind: "console", state: state, profiles: local.filter { $0.id == profile.id }, entry: entry))
         }
         statusWatchQueue.async { [weak self] in self?.watchedCacheFiles = files.sorted { $0.path < $1.path } }
+        func title(_ item: SharedAWSSignIn) -> String {
+            let name = item.entry["name"] as? String ?? ""
+            return (name.isEmpty ? item.entry["detail"] as? String ?? "" : name).lowercased()
+        }
+        return result.sorted { title($0) == title($1) ? $0.id < $1.id : title($0) < title($1) }
+    }
+    // The older per-session view of the same sign-ins, kept for viewers that
+    // predate `signIns`. It lists only SSO sessions that have profiles.
+    private func ssoSessionCatalog(_ signIns: [SharedAWSSignIn]) -> [[String: Any]] {
+        let entries: [[String: Any]] = signIns.filter { $0.kind == "sso" && !$0.profiles.isEmpty }.map { item in
+            var entry = item.entry.filter { ["id", "name", "startURL", "profileIds", "state", "duration", "durationSource", "signedInAt", "expectedEnd", "endedAt"].contains($0.key) }
+            entry["canRestart"] = !(item.entry["name"] as? String ?? "").isEmpty && item.state == "signedIn"
+            return entry
+        }
         return entries.sorted {
             let left = $0["name"] as? String ?? "", right = $1["name"] as? String ?? ""
             return left == right ? ($0["id"] as? String ?? "") < ($1["id"] as? String ?? "") : left < right
         }
     }
+    // A sign-in made outside TerminalDB (`aws sso login`, `aws login`) shows
+    // up as a sign-in that was signed out and now is not. Check its profiles.
+    private func noteSignInStates(_ signIns: [SharedAWSSignIn]) {
+        var states: [String: String] = [:]
+        for item in signIns {
+            states[item.id] = item.state
+            guard item.state == "signedIn", let previous = signInStates[item.id], previous == "signedOut" || previous == "unknown" else { continue }
+            enqueueAccessChecks(item.profiles.map(\.id), force: true)
+        }
+        signInStates = states
+    }
+    // A console login refreshed after its confirmed end means the user ran
+    // `aws login` again. When that happened is not recorded by AWS CLI.
+    private func reconcileLogins(_ local: [AWSProfileDescriptor]) {
+        var changed = false
+        var renew: Set<String> = []
+        for profile in local where profile.kind == "login" && profile.id != signInProfile {
+            guard var record = document.sessions?[profile.id], record.ended, let endedAt = record.endedAt else { continue }
+            let cache = configuration.loginCacheStatus(for: profile)
+            guard cache.readable, cache.refreshable || cache.credentialsCurrent, let modified = cache.modifiedAt, modified > endedAt else { continue }
+            record.signedInAt = nil; record.fresh = false; record.endedAt = nil
+            setSession(profile.id, record); changed = true
+            if sourceChecks[profile.id]?.state == .signInRequired { sourceChecks.removeValue(forKey: profile.id) }
+            if document.sources[profile.id] != nil { renew.insert(profile.id) }
+        }
+        if changed { try? save() }
+        guard !renew.isEmpty else { return }
+        let generation = signInRenewalGeneration
+        queue.async { [weak self] in self?.refreshSignedInSources(renew.sorted(), generation: generation) }
+    }
+
+    // MARK: Automatic access checks
+
+    // The profiles an automatic check may run for: ordinary profiles in the
+    // user's configuration whose sign-in is not signed out. Sources renew
+    // through their own publishing check; nothing else is ever enrolled.
+    private func automaticCheckTargets() -> [String: AWSProfileDescriptor] {
+        guard let local = try? localProfiles(), let configured = try? configuration.discover(),
+              let installed = try? configuration.installations() else { return [:] }
+        let managed = Set(installed.map { $0.descriptor.id })
+        var targets: [String: AWSProfileDescriptor] = [:]
+        for item in signIns(local: local, groups: sessionGroups(local)) where item.state == "signedIn" || item.state == "unknown" {
+            for profile in item.profiles where targets[profile.id] == nil && !managed.contains(profile.id) && configured.contains(profile) {
+                targets[profile.id] = document.sources[profile.id]?.descriptor ?? profile
+            }
+        }
+        return targets
+    }
+    private func enqueueAccessChecks(_ ids: [String], force: Bool) {
+        for id in ids {
+            if let index = accessCheckQueue.firstIndex(where: { $0.id == id }) {
+                if force { accessCheckQueue[index].force = true }
+            } else { accessCheckQueue.append((id, force)) }
+        }
+        guard !accessCheckQueue.isEmpty else { return }
+        queue.async { [weak self] in self?.drainAccessChecks() }
+    }
+    // Runs queued checks in bounded batches, leaving CLI job slots free for
+    // a sign-in or an explicit action.
+    private func drainAccessChecks() {
+        guard !accessCheckQueue.isEmpty, accessChecksRunning < Self.maximumAutomaticChecks, jobs.count < 4 else {
+            if !accessCheckQueue.isEmpty, accessChecksRunning == 0, !accessCheckRetryScheduled {
+                accessCheckRetryScheduled = true
+                queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                    self?.accessCheckRetryScheduled = false; self?.drainAccessChecks()
+                }
+            }
+            return
+        }
+        let targets = automaticCheckTargets()
+        while !accessCheckQueue.isEmpty, accessChecksRunning < Self.maximumAutomaticChecks, jobs.count < 4 {
+            let next = accessCheckQueue.removeFirst()
+            guard let profile = targets[next.id], !renewing.contains(next.id), !isSigningIn(profile) else { continue }
+            accessChecksRunning += 1
+            let finished: () -> Void = { [weak self] in
+                self?.queue.async {
+                    guard let self else { return }
+                    self.accessChecksRunning -= 1; self.drainAccessChecks()
+                }
+            }
+            if document.sources[next.id] != nil { refresh(next.id, manual: true, completion: finished) }
+            else if !checkLocal(profile, manual: next.force, completion: finished) { finished() }
+        }
+    }
+    // While a sign-in is signed in, each of its profiles is checked again
+    // once its last check is an hour old. A failed check that may recover on
+    // its own (no connection) is retried sooner. A signed-out sign-in is
+    // never checked: only a browser sign-in can change its answer.
+    fileprivate func checkSignedInProfiles(now: Double = Date().timeIntervalSince1970) {
+        guard (try? load()) != nil else { return }
+        var due: [String] = []
+        for id in automaticCheckTargets().keys.sorted() {
+            guard let check = sourceChecks[id] else { due.append(id); continue }
+            guard check.state != .checking else { continue }
+            let interval: Double
+            switch check.state {
+            case .networkUnavailable, .checkFailed: interval = 300
+            case .ready: interval = check.expiresAt.map { $0 - now < 120 } == true ? 60 : Self.accessRecheckInterval
+            default: interval = Self.accessRecheckInterval
+            }
+            if now < check.checkedAt || now - check.checkedAt >= interval { due.append(id) }
+        }
+        enqueueAccessChecks(due, force: true)
+    }
+
+    // Runs the periodic pass as the timer would at `now`. For the fixture
+    // flows below, which cannot wait an hour.
+    fileprivate func runAccessCheckPass(now: Double) { queue.sync { checkSignedInProfiles(now: now) } }
+
+    // MARK: Profile and sign-in management
+
+    private func requireEditable() throws {
+        let editability = configuration.editability()
+        guard editability.writable else { throw PeerFailure(editability.issue) }
+        guard signInProfile == nil else { throw PeerFailure("Complete or cancel the AWS sign-in in your browser before changing profiles.") }
+    }
+    // The SSO sign-in with this id: a named session in the configuration, or
+    // the legacy start URL its profiles share.
+    private func ssoSignIn(_ id: String) throws -> AWSSSOSessionReference? {
+        if let named = try configuration.ssoSessions().first(where: { Self.sessionKey($0) == id }) { return named }
+        guard let member = sessionGroups(try configuration.discover())[id]?.first,
+              let session = configuration.sessionReference(for: member), session.name.isEmpty else { return nil }
+        return session
+    }
+    // Stops sharing a profile from this Mac and restores its managed
+    // mappings. Returns false when a mapping could not be restored safely.
+    private func removeAccess(_ profile: AWSProfileDescriptor) throws -> Bool {
+        if signInProfile == profile.id { cancelSignIn() }
+        let previous = document.sources.removeValue(forKey: profile.id)
+        do { try save() }
+        catch { document.sources[profile.id] = previous; throw error }
+        try store.withdraw(profile.id)
+        sourceStatus.removeValue(forKey: profile.id)
+        sourceChecks.removeValue(forKey: profile.id)
+        cancelRefresh(profile.id)
+        var complete = true
+        for installation in try configuration.installations() where installation.descriptor.id == profile.id {
+            do { try configuration.restore(installation) }
+            catch { complete = false }
+        }
+        if signInProfile == nil { phase = "" }
+        return complete
+    }
+    // After the configuration changed, a source keeps publishing under a
+    // name that still exists for the same account and role.
+    private func resyncSources() {
+        guard let discovered = try? configuration.discover() else { return }
+        var changed = false
+        for (id, source) in document.sources {
+            let matches = discovered.filter { $0.id == id }
+            guard !matches.isEmpty, !matches.contains(source.descriptor) else { continue }
+            cancelRefresh(id)
+            document.sources[id]?.descriptor = matches.first { $0.name == source.descriptor.name } ?? matches[0]
+            changed = true
+        }
+        if changed { try? save() }
+    }
+    private func forget(_ ids: Set<String>) {
+        let remaining = Set(((try? configuration.discover()) ?? []).map(\.id))
+        for id in ids {
+            cancelRefresh(id)
+            guard !remaining.contains(id) else { continue }
+            if document.sources[id] == nil { sourceChecks.removeValue(forKey: id); sourceStatus.removeValue(forKey: id) }
+            // A console login's record is keyed by its profile.
+            if document.sessions?[id] != nil { document.sessions?.removeValue(forKey: id) }
+        }
+        if document.sessions?.isEmpty == true { document.sessions = nil }
+        try? save()
+    }
+    private static let restoreFailure = "Sharing from this Mac has stopped, but a managed profile name could not be restored safely. Your configuration changes were kept. Review that profile, then try again."
+
+    private func editSignIn(_ id: String, to session: AWSSSOSessionReference, key: String) throws {
+        guard let current = try ssoSignIn(id) else { throw PeerFailure("This sign-in is no longer in your AWS configuration.") }
+        let members = sessionGroups(try localProfiles())[id] ?? []
+        guard try configuration.managedProfiles(using: current).isEmpty else {
+            throw PeerFailure("Some profiles of this sign-in use shared access managed by TerminalDB. Remove them from this Mac before editing the sign-in.")
+        }
+        let repointed = current.startURL != session.startURL || current.region != session.region
+        if repointed {
+            // A different portal means different accounts. What this Mac
+            // shared from the old one stops first, as Remove from This Mac does.
+            for member in members where document.sources[member.id] != nil {
+                guard let source = document.sources[member.id]?.descriptor else { continue }
+                guard try removeAccess(source) else { throw PeerFailure(Self.restoreFailure) }
+            }
+        }
+        if current.name.isEmpty { try configuration.convertLegacySSO(startURL: current.startURL, region: current.region, to: session) }
+        else { try configuration.updateSSOSession(named: current.name, to: session) }
+        if !repointed { configuration.moveSSOSessionCache(from: current, to: session) }
+        if key != id, let record = document.sessions?[id] {
+            document.sessions?.removeValue(forKey: id)
+            // What was learned about the session's length still applies to
+            // the same portal under a new name.
+            if !repointed { setSession(key, record) }
+        }
+        signInStates[key] = signInStates.removeValue(forKey: id)
+        forget(Set(members.map(\.id)))
+        resyncSources()
+    }
+    private func deleteSignIn(_ id: String, deleteProfiles: Bool) throws {
+        guard let session = try ssoSignIn(id) else { throw PeerFailure("This sign-in is no longer in your AWS configuration.") }
+        let configured = try configuration.configuredProfiles()
+        let users = configured.filter {
+            session.name.isEmpty ? ($0.ssoSessionName.isEmpty && $0.ssoStartURL == session.startURL && $0.ssoRegion == session.region) : $0.ssoSessionName == session.name
+        }
+        let managed = try configuration.managedProfiles(using: session)
+        let count = users.count + managed.count
+        guard deleteProfiles || count == 0 else {
+            throw PeerFailure("This sign-in still has \(count) \(count == 1 ? "profile" : "profiles"). Delete them too, or remove them first.")
+        }
+        if let unmanaged = users.first(where: { $0.descriptor == nil }) {
+            throw PeerFailure("The profile \(unmanaged.name) uses this sign-in with settings TerminalDB does not manage. Remove it from your AWS configuration file first.")
+        }
+        var names = users.map(\.name)
+        let ids = Set(users.compactMap { $0.descriptor?.id } + managed.map { $0.descriptor.id })
+        // A profile keeps its sharing only while another name for the same
+        // account and role stays in the configuration.
+        for id in ids where document.sources[id] != nil {
+            guard !configured.contains(where: { $0.descriptor?.id == id && !names.contains($0.name) }), let source = document.sources[id]?.descriptor else { continue }
+            guard try removeAccess(source) else { throw PeerFailure(Self.restoreFailure) }
+        }
+        for installation in try configuration.installations() where managed.contains(where: { $0.targetName == installation.targetName }) {
+            try configuration.restore(installation)
+        }
+        names += managed.map(\.targetName)
+        try configuration.remove(profiles: names, ssoSession: session.name.isEmpty ? nil : session.name)
+        document.sessions?.removeValue(forKey: id)
+        signInStates.removeValue(forKey: id)
+        forget(ids)
+        resyncSources()
+    }
+    private func updateProfile(id: String, name: String, changes: [String: String]) throws {
+        let configured = try configuration.configuredProfiles()
+        guard let current = configured.first(where: { $0.name == name })?.descriptor, current.id == id else {
+            if try configuration.installations().contains(where: { $0.targetName == name }) {
+                throw PeerFailure("This profile uses shared access managed by TerminalDB. Remove it from this Mac before editing it.")
+            }
+            throw PeerFailure("This profile changed in your AWS configuration. Review it and try again.")
+        }
+        let changesIdentity = (changes["accountId"].map { $0 != current.accountID } ?? false) || (changes["roleName"].map { $0 != current.roleName } ?? false)
+        let alias = configured.contains { $0.name != name && $0.descriptor?.id == id }
+        if changesIdentity, !alias, let source = document.sources[id]?.descriptor {
+            // The profile is about to mean a different account or role, so
+            // what it shared stops first, as Remove from This Mac does.
+            guard try removeAccess(source) else { throw PeerFailure(Self.restoreFailure) }
+        }
+        let updated = try configuration.updateProfile(name: name, expectedID: id, newName: changes["name"], region: changes["region"]?.lowercased(),
+                                                      accountID: changes["accountId"], roleName: changes["roleName"])
+        forget([id])
+        resyncSources()
+        enqueueAccessChecks([updated.id], force: true)
+    }
+    private func deleteProfile(id: String, name: String) throws {
+        let configured = try configuration.configuredProfiles()
+        let managed = try configuration.installations().first { $0.targetName == name && $0.descriptor.id == id }
+        guard managed != nil || configured.first(where: { $0.name == name })?.descriptor?.id == id else {
+            throw PeerFailure("This profile changed in your AWS configuration. Review it and try again.")
+        }
+        let alias = configured.contains { $0.name != name && $0.descriptor?.id == id }
+        if !alias, let source = document.sources[id]?.descriptor {
+            guard try removeAccess(source) else { throw PeerFailure(Self.restoreFailure) }
+        } else if let managed { try configuration.restore(managed) }
+        // A restored mapping leaves the profile it replaced, which is the
+        // profile being deleted.
+        if try configuration.configuredProfiles().contains(where: { $0.name == name }) { try configuration.remove(profiles: [name]) }
+        forget([id])
+        resyncSources()
+    }
+
+    // MARK: Accounts and roles of a sign-in
+
+    // Lists what the signed-in user can access. When the cached access token
+    // has expired, AWS CLI gets one chance to refresh it the way an access
+    // check does. The token itself stays inside the portal requests.
+    private func listDirectory(_ session: AWSSSOSessionReference, key: String, refreshWith member: AWSProfileDescriptor?,
+                               completion: @escaping (Result<SharedAWSDirectoryRequest.Listing, SharedAWSDirectoryRequest.Failure>) -> Void) {
+        let cache = configuration.ssoSessionCacheStatus(for: session, now: Date().addingTimeInterval(60))
+        guard cache.readable, cache.accessTokenCurrent else {
+            guard let member, cache.readable, cache.hasRefreshToken, jobs.count < 4, !renewing.contains(member.id), !isSigningIn(member),
+                  let config = try? configuration.prepareBackingConfig(member), let executable = try? SharedAWSCLI.executable(root: root),
+                  let environment = try? SharedAWSCLI.environment(root: root, config: config) else { completion(.failure(.signInRequired)); return }
+            let job = "directory:" + key
+            guard jobs[job] == nil else { completion(.failure(.failed)); return }
+            let command = SharedAWSCommand(queue: queue); jobs[job] = command
+            do {
+                // The exported credentials are discarded unread.
+                try command.start(executable: executable,
+                                  arguments: ["configure", "export-credentials", "--profile", member.name, "--format", "process", "--no-cli-pager", "--cli-connect-timeout", "5", "--cli-read-timeout", "10"],
+                                  environment: environment, timeout: 25, capture: false) { [weak self, weak command] _ in
+                    guard let self, let command, self.jobs[job] === command else { completion(.failure(.failed)); return }
+                    self.jobs.removeValue(forKey: job)
+                    self.listDirectory(session, key: key, refreshWith: nil, completion: completion)
+                }
+            } catch { jobs.removeValue(forKey: job); completion(.failure(.signInRequired)) }
+            return
+        }
+        let configuration = self.configuration
+        let request = SharedAWSDirectoryRequest(queue: queue) { operation, nextToken in
+            configuration.portalRequest(operation, session: session, nextToken: nextToken, timeout: 10)
+        }
+        let token = UUID()
+        directoryRequests[token] = request
+        request.start { [weak self] result in
+            self?.directoryRequests.removeValue(forKey: token)
+            completion(result)
+        }
+    }
+
     private func snapshotCatalog() throws -> [String: Any] {
         let ticket = statusCache.ticket()
         do {
@@ -1070,20 +1678,20 @@ final class SharedAWSService {
     // An ordinary local profile can be checked without enrolling it, creating
     // a provider mapping, publishing access, or starting a browser sign-in.
     // First-open callers reuse recent outcomes before consuming a CLI job slot.
-    private func checkLocal(_ profile: AWSProfileDescriptor, manual: Bool, receiving: Bool = false) -> Bool {
+    private func checkLocal(_ profile: AWSProfileDescriptor, manual: Bool, receiving: Bool = false, completion: (() -> Void)? = nil) -> Bool {
         let now = Date().timeIntervalSince1970
         if !manual, let previous = sourceChecks[profile.id], previous.checkedAt <= now {
             let ttl: Double = previous.state == .ready ? 60 : 300
-            if now - previous.checkedAt < ttl { return true }
+            if now - previous.checkedAt < ttl { completion?(); return true }
         }
-        if renewing.contains(profile.id) { return true }
+        if renewing.contains(profile.id) { completion?(); return true }
         guard !isSigningIn(profile), jobs.count < 4 else { return false }
         if sourceChecks.count >= 256,
            let oldest = sourceChecks.filter({ document.sources[$0.key] == nil && !renewing.contains($0.key) }).min(by: { $0.value.checkedAt < $1.value.checkedAt })?.key {
             sourceChecks.removeValue(forKey: oldest)
         }
-        if receiving { performReceiverCheck(profile) }
-        else { performCheck(profile, publish: false) }
+        if receiving { performReceiverCheck(profile); completion?() }
+        else { performCheck(profile, publish: false, completion: completion) }
         return true
     }
     private func pruneChecks(keeping ids: Set<String>) {
@@ -1217,7 +1825,9 @@ final class SharedAWSService {
                                                 needsSharedRenewal: needsSharedRenewal)
         // A confirmed sign-in requirement on a local SSO profile is the only
         // evidence this Mac gets that its Identity Center session ended.
-        if state == .signInRequired, let profile, profile.kind == "sso" { recordSessionEnd(profile) }
+        if state == .signInRequired, let profile {
+            if profile.kind == "sso" { recordSessionEnd(profile) } else { recordLoginEnd(profile) }
+        }
         guard document.sources[id] != nil else { notify(); return }
         document.sources[id]?.failed = expiry == nil
         if let expiry { document.sources[id]?.lastExpiry = expiry }
@@ -1359,7 +1969,7 @@ private enum SharedAWSCredentialRPC {
 // data. No AWS service, user configuration, Keychain or browser is involved.
 enum SharedAWSServiceTests {
     static func run(root: URL) throws -> Int {
-        var checks = try SharedAWSChecksTests.run() + AWSStatusTests.run()
+        var checks = try SharedAWSChecksTests.run() + AWSStatusTests.run() + SharedAWSDirectoryTests.run()
         func check(_ result: @autoclosure () throws -> Bool) throws {
             guard try result() else { throw PeerFailure("An AWS provider boundary regression failed after \(checks) checks.") }
             checks += 1
@@ -1507,6 +2117,9 @@ enum SharedAWSServiceTests {
             else:
                 config=configparser.RawConfigParser(); config.read(os.environ['AWS_CONFIG_FILE'])
                 section=next(s for s in config.sections() if s.startswith('profile ') or s=='default')
+                if config.has_option(section,'login_session'):
+                    session=config.get(section,'login_session')
+                    print(json.dumps({'Account':session.split(':')[4],'Arn':session})); sys.exit(0)
                 account=config.get(section,'sso_account_id'); role=config.get(section,'sso_role_name')
             if mode=='identity': account='210987654321'
             print(json.dumps({'Account':account,'Arn':'arn:aws:sts::'+account+':assumed-role/AWSReservedSSO_'+role+'_0123456789abcdef/synthetic'}))
@@ -1523,6 +2136,32 @@ enum SharedAWSServiceTests {
                 token=cache/(hashlib.sha1(session.encode()).hexdigest()+'.json')
                 token.write_text(json.dumps({'accessToken':'tdb-test-sso-token','refreshToken':'tdb-test-refresh-token','startUrl':config.get(section,'sso_start_url'),'region':config.get(section,'sso_region'),'expiresAt':(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M:%SZ')}))
                 token.chmod(0o600)
+        elif args[:1]==['login']:
+            # Mimics `aws login`: records the signed-in identity in the profile
+            # it was asked to sign in and caches refreshable credentials.
+            if (Path(os.environ['HOME'])/'signin-delay').exists():
+                (Path(os.environ['HOME'])/'signin-started').write_text('ready')
+                time.sleep(0.8)
+            if (Path(os.environ['HOME'])/'signin-fail').exists(): sys.exit(int((Path(os.environ['HOME'])/'signin-fail').read_text().strip() or '1'))
+            name=args[args.index('--profile')+1]
+            header='[default]' if name=='default' else '[profile '+name+']'
+            path=Path(os.environ['AWS_CONFIG_FILE'])
+            existing=configparser.RawConfigParser(); existing.read(path)
+            section=header[1:-1]
+            identity=existing.get(section,'login_session') if existing.has_option(section,'login_session') else 'arn:aws:iam::123456789012:user/synthetic-console'
+            output=[];inside=False;written=False
+            for line in path.read_text().splitlines():
+                if line.startswith('['):
+                    if inside and not written: output.append('login_session = '+identity); written=True
+                    inside=line.strip()==header
+                if inside and line.startswith('login_session'): line='login_session = '+identity; written=True
+                output.append(line)
+            if inside and not written: output.append('login_session = '+identity)
+            path.write_text('\\n'.join(output)+'\\n')
+            cache=Path(os.environ['HOME'])/'.aws/login/cache'; cache.mkdir(parents=True,exist_ok=True)
+            token=cache/(hashlib.sha256(identity.encode()).hexdigest()+'.json')
+            token.write_text(json.dumps({'accessToken':{'accessKeyId':'tdb-test-login-key','secretAccessKey':'tdb-test-login-secret','sessionToken':'tdb-test-login-session','accountId':identity.split(':')[4],'expiresAt':(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(minutes=15)).strftime('%Y-%m-%dT%H:%M:%SZ')},'tokenType':'aws_sigv4','clientId':'tdb-test-login-client','refreshToken':'tdb-test-login-refresh','idToken':'tdb-test-login-id-token','dpopKey':'tdb-test-login-dpop'}))
+            token.chmod(0o600)
         else: sys.exit(1)
         """
         try Data(program.utf8).write(to: fake)
@@ -1563,14 +2202,14 @@ enum SharedAWSServiceTests {
         try check(fencedReply?["code"] as? String == "control-required")
         try check((try request("aws.catalog")["sources"] as? [String])?.isEmpty == true)
         try check(try Data(contentsOf: config) == original)
-        func waitCheck(_ id: String, _ expected: String) throws -> [String: Any] {
+        func waitCheck(_ id: String, _ expected: String, line: UInt = #line) throws -> [String: Any] {
             let deadline = Date().addingTimeInterval(8)
             while Date() < deadline {
                 let catalog = try request("aws.catalog")
                 if (catalog["sourceChecks"] as? [String: [String: Any]])?[id]?["state"] as? String == expected { return catalog }
                 RunLoop.current.run(until: Date().addingTimeInterval(0.02))
             }
-            throw PeerFailure("A synthetic AWS check did not reach its expected safe outcome.")
+            throw PeerFailure("A synthetic AWS check did not reach its expected safe outcome (source line \(line)).")
         }
         // Checking native access is not permission to enroll or publish it.
         try Data().write(to: root.appendingPathComponent("capture-config"))
@@ -2080,7 +2719,10 @@ enum SharedAWSServiceTests {
         let cancelledSiblingCheck = try sessionRequest("aws.catalog")
         try check((cancelledSiblingCheck["sourceChecks"] as? [String: [String: Any]])?[beta]?["state"] as? String == "ready")
         try check((cancelledSiblingCheck["sourceChecks"] as? [String: [String: Any]])?[beta]?["expiresAt"] as? Double == healthySiblingExpiry)
-        try check((cancelledSiblingCheck["sourceChecks"] as? [String: [String: Any]])?[unshared] == nil)
+        // The cancelled check of an unshared profile falls back to the result
+        // of its automatic check after the earlier sign-in, never a spinner.
+        try check((cancelledSiblingCheck["sourceChecks"] as? [String: [String: Any]])?[unshared]?["state"] as? String == "ready")
+        try check(Set(cancelledSiblingCheck["sources"] as? [String] ?? []) == Set([alpha, beta, other]))
         try check(try sessionRequest("aws.signIn.cancel", ["profileId": alpha, "signInAttempt": earlierAttemptID])["accepted"] as? Bool == true)
         try check((try sessionRequest("aws.catalog")["sourceChecks"] as? [String: [String: Any]])?[beta]?["state"] as? String == "ready")
         let newerAttempt = try sessionRequest("aws.signIn.start", ["profileId": alpha])
@@ -2214,6 +2856,7 @@ enum SharedAWSServiceTests {
         try check((viewerResult["installed"] as? [[String: Any]])?.isEmpty == true)
         try check(try Data(contentsOf: viewerConfig).isEmpty)
         count += try sessionLifecycle(root: root.appendingPathComponent("session-lifecycle"), fake: fake)
+        count += try management(root: root.appendingPathComponent("management"), fake: fake)
         return count
     }
 
@@ -2515,6 +3158,516 @@ enum SharedAWSServiceTests {
         try check(try calls().map { $0["operation"] as? String ?? "" } == ["configure export-credentials", "sso logout"])
         try check(team(notLoggedOut)["signedInAt"] as? Double == restartStart && (try sandboxes()).isEmpty)
         try files.removeItem(at: root.appendingPathComponent("restart-logout-fail"))
+        return count
+    }
+
+    // The sign-ins catalog, signing in to a session with no profiles, adding
+    // and editing sign-ins and profiles, listing accounts and roles, and the
+    // automatic access checks, using only disposable fixture files, the fake
+    // AWS CLI and a loopback stand-in for the access portal.
+    private static func management(root: URL, fake: URL) throws -> Int {
+        var count = 0
+        func check(_ result: @autoclosure () throws -> Bool, line: UInt = #line) throws {
+            guard try result() else { throw PeerFailure("An AWS profile management flow regression failed after \(count) checks at source line \(line).") }; count += 1
+        }
+        let files = FileManager.default
+        try files.createDirectory(at: root.appendingPathComponent("aws-fixture"), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let cli = root.appendingPathComponent("aws")
+        try files.copyItem(at: fake, to: cli)
+        setenv("TERMINALDB_AWS_QA_EXECUTABLE", cli.path, 1)
+        try Data().write(to: root.appendingPathComponent("capture-config"))
+        let config = root.appendingPathComponent("aws-fixture/config")
+        let untouched = "# Kept comment.\n[profile static-fixture]\naws_access_key_id = tdb-test-static-access\naws_secret_access_key = tdb-test-static-secret\nunknown_setting = kept\n\n"
+        let original = untouched +
+            "[profile alpha]\nsso_session = team\nsso_account_id = 123456789012\nsso_role_name = ReadOnly\nregion = us-east-1\n\n" +
+            "[profile legacy]\nsso_start_url = https://legacy.awsapps.com/start\nsso_region = us-east-1\nsso_account_id = 123456789012\nsso_role_name = Legacy\n\n" +
+            "[profile web]\nlogin_session = arn:aws:iam::123456789012:user/synthetic-web\nregion = us-east-1\n\n" +
+            "[sso-session team]\nsso_start_url = https://example.awsapps.com/start\nsso_region = us-east-1\n\n" +
+            "[sso-session empty]\nsso_start_url = https://empty.awsapps.com/start\nsso_region = us-west-2\n"
+        try Data(original.utf8).write(to: config)
+        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: config.path)
+        func text() throws -> String { try String(contentsOf: config, encoding: .utf8) }
+        let service = SharedAWSService(root: root)
+        func request(_ operation: String, _ payload: [String: Any] = [:]) throws -> [String: Any] {
+            var response: [String: Any]?
+            service.handle(operation, payload: payload) { response = $0 }
+            let deadline = Date().addingTimeInterval(15)
+            while response == nil && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+            guard let response else { throw PeerFailure("The synthetic AWS management operation did not finish.") }
+            return response
+        }
+        func waitFor(_ condition: ([String: Any]) -> Bool, line: UInt = #line) throws -> [String: Any] {
+            let deadline = Date().addingTimeInterval(10)
+            while Date() < deadline {
+                let catalog = try request("aws.catalog")
+                if condition(catalog) { return catalog }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+            }
+            throw PeerFailure("A synthetic AWS sign-in did not reach its expected state (source line \(line)).")
+        }
+        func waitForFile(_ url: URL) throws -> Bool {
+            let deadline = Date().addingTimeInterval(5)
+            while !files.fileExists(atPath: url.path) && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+            return files.fileExists(atPath: url.path)
+        }
+        func settle(_ seconds: Double = 0.5) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
+        func signIns(_ catalog: [String: Any]) -> [[String: Any]] { catalog["signIns"] as? [[String: Any]] ?? [] }
+        func titles(_ catalog: [String: Any]) -> [String] {
+            signIns(catalog).map { ($0["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? ($0["detail"] as? String ?? "?") }
+        }
+        func signIn(_ catalog: [String: Any], _ title: String) -> [String: Any] {
+            signIns(catalog).first { ($0["name"] as? String == title) || ($0["name"] as? String == "" && $0["detail"] as? String == title) } ?? [:]
+        }
+        func profileIDs(_ catalog: [String: Any]) -> [String: String] {
+            var result: [String: String] = [:]
+            for profile in catalog["profiles"] as? [[String: Any]] ?? [] { result[profile["name"] as? String ?? ""] = profile["id"] as? String }
+            return result
+        }
+        func state(_ catalog: [String: Any], _ id: String) -> String? { (catalog["sourceChecks"] as? [String: [String: Any]])?[id]?["state"] as? String }
+        func checkedAt(_ catalog: [String: Any], _ id: String) -> Double? { (catalog["sourceChecks"] as? [String: [String: Any]])?[id]?["checkedAt"] as? Double }
+        func same(_ value: Any?, _ expected: [String: Any]) -> Bool { (value as? [String: Any]).map { NSDictionary(dictionary: $0).isEqual(to: expected) } ?? false }
+        func secretFree(_ value: [String: Any]) throws -> Bool {
+            let text = String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
+            return !["tdb-test-sso-token", "tdb-test-refresh", "tdb-test-login", "accessToken", "refreshToken", "dpopKey", "idToken", "tdb-test-secret", "tdb-test-session", "tdb-test-static"].contains { text.contains($0) }
+        }
+        let callPath = root.appendingPathComponent("fixture-calls.jsonl")
+        func calls() -> [[String: Any]] {
+            guard let data = try? Data(contentsOf: callPath) else { return [] }
+            return String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }
+        }
+        func exports(_ profile: String) -> Int { calls().filter { $0["operation"] as? String == "configure" && $0["profile"] as? String == profile }.count }
+        func pendingFiles() throws -> [String] {
+            ((try? files.contentsOfDirectory(atPath: root.appendingPathComponent("aws-profiles").path)) ?? []).filter { $0.hasPrefix("pending-login-") }
+        }
+
+        // The catalog lists every sign-in: named, legacy, named with no
+        // profiles yet, and console login. Sorted by what a list shows.
+        let initial = try request("aws.catalog")
+        let ids = profileIDs(initial)
+        guard let alpha = ids["alpha"], let legacy = ids["legacy"], let web = ids["web"] else { throw PeerFailure("The synthetic AWS profiles were not discovered.") }
+        try check(titles(initial) == ["empty", "legacy.awsapps.com", "team", "web"])
+        let emptyEntry = signIn(initial, "empty"), legacyEntry = signIn(initial, "legacy.awsapps.com"), teamEntry = signIn(initial, "team"), webEntry = signIn(initial, "web")
+        let emptyID = emptyEntry["id"] as? String ?? "", legacyID = legacyEntry["id"] as? String ?? "", teamID = teamEntry["id"] as? String ?? ""
+        try check(Set([emptyID, legacyID, teamID, web]).count == 4 && [emptyID, legacyID, teamID].allSatisfy { $0.count == 64 })
+        try check(emptyEntry["kind"] as? String == "sso" && (emptyEntry["profileIds"] as? [String])?.isEmpty == true && emptyEntry["state"] as? String == "signedOut")
+        try check(emptyEntry["detail"] as? String == "empty.awsapps.com" && emptyEntry["startURL"] as? String == "https://empty.awsapps.com/start" && emptyEntry["region"] as? String == "us-west-2")
+        try check(same(emptyEntry["start"], ["ssoSession": "empty"]) && emptyEntry["canRestart"] as? Bool == false && emptyEntry["canConfigure"] as? Bool == true && emptyEntry["editable"] as? Bool == true)
+        try check(emptyEntry["endIsEstimate"] as? Bool == true && emptyEntry["duration"] as? Double == SharedAWSSessionRecord.defaultDuration && emptyEntry["durationSource"] as? String == "default")
+        try check(emptyEntry["signedInAt"] == nil && emptyEntry["expectedEnd"] == nil && emptyEntry["endedAt"] == nil)
+        try check(legacyEntry["name"] as? String == "" && legacyEntry["profileIds"] as? [String] == [legacy] && legacyEntry["state"] as? String == "signedOut")
+        try check(same(legacyEntry["start"], ["profileId": legacy, "enroll": false]) && legacyEntry["canRestart"] as? Bool == false && legacyEntry["editable"] as? Bool == true)
+        try check(teamEntry["profileIds"] as? [String] == [alpha] && same(teamEntry["start"], ["ssoSession": "team"]) && teamEntry["state"] as? String == "signedOut")
+        try check(webEntry["id"] as? String == web && webEntry["kind"] as? String == "console" && webEntry["detail"] as? String == "synthetic-web" && webEntry["profileIds"] as? [String] == [web])
+        try check(webEntry["state"] as? String == "signedOut" && webEntry["endIsEstimate"] as? Bool == false && webEntry["expectedEnd"] == nil && webEntry["signedInAt"] == nil)
+        try check(webEntry["canRestart"] as? Bool == false && webEntry["canConfigure"] as? Bool == false && webEntry["editable"] as? Bool == true)
+        try check(webEntry["durationSource"] == nil && webEntry["duration"] == nil && same(webEntry["start"], ["profileId": web, "enroll": false]))
+        try check(initial["configWritable"] as? Bool == true && initial["configIssue"] as? String == "" && initial["pendingSignIn"] == nil)
+        // The older per-session view still lists sessions that have profiles.
+        try check((initial["ssoSessions"] as? [[String: Any]])?.map { $0["name"] as? String ?? "?" } == ["", "team"])
+        try check(try secretFree(initial))
+        // The status cache every window reads carries the same sign-ins.
+        var statusSignIns: [[String: Any]] = []
+        let statusDeadline = Date().addingTimeInterval(5)
+        while statusSignIns.count != 4 && Date() < statusDeadline {
+            statusSignIns = (service.status()["catalog"] as? [String: Any])?["signIns"] as? [[String: Any]] ?? []
+            if statusSignIns.count != 4 { settle(0.05) }
+        }
+        try check(statusSignIns.map { $0["id"] as? String ?? "" } == signIns(initial).map { $0["id"] as? String ?? "" })
+        try check(same(statusSignIns.first?["start"], ["ssoSession": "empty"]))
+
+        // Nothing is checked while every sign-in is signed out, however long ago.
+        service.runAccessCheckPass(now: Date().timeIntervalSince1970 + 7200)
+        settle()
+        try check(calls().isEmpty && (try request("aws.catalog")["sourceChecks"] as? [String: Any])?.isEmpty == true)
+
+        // Signing in to a session that has no profiles. Its browser sign-in
+        // sees a private configuration holding that session and nothing else.
+        let delay = root.appendingPathComponent("signin-delay"), started = root.appendingPathComponent("signin-started")
+        try Data().write(to: delay)
+        let emptyStart = try request("aws.signIn.start", ["ssoSession": "empty"])
+        try check(emptyStart["accepted"] as? Bool == true && UUID(uuidString: emptyStart["signInAttempt"] as? String ?? "") != nil)
+        try check(try waitForFile(started))
+        let during = try request("aws.catalog")
+        try check(signIn(during, "empty")["state"] as? String == "signingIn" && during["signInProfile"] as? String == emptyID)
+        try check(during["signInAttempt"] as? String == emptyStart["signInAttempt"] as? String && signIn(during, "team")["state"] as? String == "signedOut")
+        // The configuration is not edited underneath a browser sign-in.
+        try check((try request("aws.signIn.save", ["name": "blocked", "startURL": "https://blocked.awsapps.com/start", "region": "us-east-1"])["error"] as? String)?.contains("Complete or cancel") == true)
+        try check((try request("aws.signIn.start", ["ssoSession": "team"])["error"] as? String)?.contains("already open") == true)
+        let emptySignedIn = try waitFor { signIn($0, "empty")["state"] as? String == "signedIn" }
+        try files.removeItem(at: delay); try files.removeItem(at: started)
+        let emptyAfter = signIn(emptySignedIn, "empty")
+        let emptyStartTime = emptyAfter["signedInAt"] as? Double ?? 0
+        try check(abs(emptyStartTime - Date().timeIntervalSince1970) < 30 && emptyAfter["expectedEnd"] as? Double == emptyStartTime + SharedAWSSessionRecord.defaultDuration)
+        try check(emptyAfter["endIsEstimate"] as? Bool == true && emptyAfter["canRestart"] as? Bool == false && (emptyAfter["profileIds"] as? [String])?.isEmpty == true)
+        try check(emptySignedIn["signInProfile"] as? String == "" && (emptySignedIn["sources"] as? [String])?.isEmpty == true)
+        let emptyLogin = calls()
+        try check(emptyLogin.count == 1 && emptyLogin[0]["operation"] as? String == "sso" && emptyLogin[0]["session"] as? String == "empty")
+        try check(emptyLogin[0]["config"] as? String == "[sso-session empty]\nsso_start_url = https://empty.awsapps.com/start\nsso_region = us-west-2\nsso_registration_scopes = sso:account:access\n")
+        try check(try text() == original)
+        // Restarting a session needs one of its profiles to end the old one.
+        try check((try request("aws.signIn.start", ["ssoSession": "empty", "restart": true])["error"] as? String)?.contains("Add a profile") == true)
+        for invalid in [["ssoSession": "missing"], ["ssoSession": "empty", "profileId": alpha], ["ssoSession": 7], ["ssoSession": "empty", "enroll": "yes"]] as [[String: Any]] {
+            try check(try request("aws.signIn.start", invalid)["error"] != nil)
+        }
+        // Its length can be set like any other session's.
+        try check(signIn(try request("aws.session.configure", ["ssoSessionId": emptyID, "duration": 7200]), "empty")["expectedEnd"] as? Double == emptyStartTime + 7200)
+
+        // Signing in to a session by name checks its profiles once and
+        // shares none of them.
+        try check(try request("aws.signIn.start", ["ssoSession": "team"])["accepted"] as? Bool == true)
+        let teamChecked = try waitFor { state($0, alpha) == "ready" }
+        try check(signIn(teamChecked, "team")["state"] as? String == "signedIn" && signIn(teamChecked, "team")["canRestart"] as? Bool == true)
+        try check((teamChecked["sources"] as? [String])?.isEmpty == true && (teamChecked["accounts"] as? [[String: Any]])?.isEmpty == true && (teamChecked["installed"] as? [[String: Any]])?.isEmpty == true)
+        try check(exports("alpha") == 1 && (try text()) == original)
+        // Profiles of sign-ins that are still signed out were left alone.
+        settle()
+        let afterTeam = try request("aws.catalog")
+        try check(state(afterTeam, legacy) == nil && state(afterTeam, web) == nil && exports("legacy") == 0 && exports("web") == 0)
+
+        // The hourly recheck. A fresh result is not repeated, an hour-old one
+        // is, and a signed-out sign-in's profiles are never checked.
+        let firstCheck = checkedAt(afterTeam, alpha) ?? 0
+        service.runAccessCheckPass(now: Date().timeIntervalSince1970 + 300)
+        settle()
+        try check(exports("alpha") == 1 && checkedAt(try request("aws.catalog"), alpha) == firstCheck)
+        service.runAccessCheckPass(now: Date().timeIntervalSince1970 + SharedAWSService.accessRecheckInterval + 1)
+        let rechecked = try waitFor { state($0, alpha) == "ready" && (checkedAt($0, alpha) ?? 0) > firstCheck }
+        try check(exports("alpha") == 2 && exports("legacy") == 0 && exports("web") == 0)
+        try check((rechecked["sources"] as? [String])?.isEmpty == true && state(rechecked, legacy) == nil && state(rechecked, web) == nil)
+
+        // A sign-in made outside TerminalDB is noticed, and its profiles are
+        // checked once without sharing them.
+        let ssoCache = root.appendingPathComponent(".aws/sso/cache")
+        func cacheFile(_ key: String) -> URL {
+            ssoCache.appendingPathComponent(Insecure.SHA1.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".json")
+        }
+        func writeToken(_ key: String, url: String, expires: Double = 3600) throws {
+            let value: [String: Any] = ["accessToken": "tdb-test-sso-token", "refreshToken": "tdb-test-refresh-token", "startUrl": url,
+                                        "region": "us-east-1", "expiresAt": ISO8601DateFormatter().string(from: Date().addingTimeInterval(expires))]
+            try JSONSerialization.data(withJSONObject: value).write(to: cacheFile(key))
+            try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cacheFile(key).path)
+        }
+        try writeToken("https://legacy.awsapps.com/start", url: "https://legacy.awsapps.com/start")
+        let external = try waitFor { state($0, legacy) == "ready" }
+        try check(signIn(external, "legacy.awsapps.com")["state"] as? String == "signedIn" && (external["sources"] as? [String])?.isEmpty == true)
+        try check(exports("legacy") == 1 && signIn(external, "legacy.awsapps.com")["signedInAt"] == nil)
+
+        // A check that finds the session ended marks the sign-in signed out,
+        // and nothing is checked again until someone signs in.
+        let failure = root.appendingPathComponent("check-failure")
+        try Data("auth".utf8).write(to: failure)
+        service.runAccessCheckPass(now: Date().timeIntervalSince1970 + SharedAWSService.accessRecheckInterval + 1)
+        let ended = try waitFor { state($0, alpha) == "signInRequired" && state($0, legacy) == "signInRequired" }
+        try check(signIn(ended, "team")["state"] as? String == "signedOut" && signIn(ended, "legacy.awsapps.com")["state"] as? String == "signedOut")
+        try files.removeItem(at: failure)
+        let endedExports = exports("alpha") + exports("legacy")
+        service.runAccessCheckPass(now: Date().timeIntervalSince1970 + 3 * SharedAWSService.accessRecheckInterval)
+        settle()
+        try check(exports("alpha") + exports("legacy") == endedExports)
+        try check(try request("aws.signIn.start", ["ssoSession": "team"])["accepted"] as? Bool == true)
+        _ = try waitFor { state($0, alpha) == "ready" && signIn($0, "team")["state"] as? String == "signedIn" }
+
+        // An existing console-login profile signs in without being shared.
+        try check(try request("aws.signIn.start", ["profileId": web, "enroll": false])["accepted"] as? Bool == true)
+        let webSignedIn = try waitFor { signIn($0, "web")["state"] as? String == "signedIn" && state($0, web) == "ready" }
+        try check((webSignedIn["sources"] as? [String])?.isEmpty == true && abs((signIn(webSignedIn, "web")["signedInAt"] as? Double ?? 0) - Date().timeIntervalSince1970) < 30)
+        try check(signIn(webSignedIn, "web")["expectedEnd"] == nil && signIn(webSignedIn, "web")["endIsEstimate"] as? Bool == false)
+        try check(try secretFree(webSignedIn) && text() == original)
+
+        // Accounts and roles of a sign-in, from a loopback stand-in for the
+        // access portal that accepts only the fixture's cached token.
+        let portalScript = root.appendingPathComponent("portal.py")
+        let portalProgram = """
+        import sys,json,http.server,urllib.parse
+        from pathlib import Path
+        root=Path(sys.argv[1])
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self,*arguments): pass
+            def reply(self,code,value):
+                body=json.dumps(value).encode()
+                self.send_response(code); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
+            def do_GET(self):
+                url=urllib.parse.urlparse(self.path); query=dict(urllib.parse.parse_qsl(url.query))
+                authorized=self.headers.get('x-amz-sso_bearer_token')=='tdb-test-sso-token'
+                with (root/'portal-calls.jsonl').open('a') as output:
+                    output.write(json.dumps({'path':url.path,'query':query,'authorized':authorized,'cookie':self.headers.get('Cookie') is not None})+'\\n')
+                if not authorized: return self.reply(401,{'message':'Session token not found or invalid'})
+                if url.path=='/assignment/accounts':
+                    if 'next_token' not in query: return self.reply(200,{'accountList':[{'accountId':'222222222222','accountName':'Staging','emailAddress':'staging@example.invalid'}],'nextToken':'page two+more'})
+                    if query['next_token']!='page two+more': return self.reply(400,{})
+                    return self.reply(200,{'accountList':[{'accountId':'123456789012','accountName':'Development','emailAddress':'development@example.invalid'}]})
+                if url.path=='/assignment/roles':
+                    roles={'123456789012':['ReadOnly','Developer'],'222222222222':['Audit']}.get(query.get('account_id'),[])
+                    return self.reply(200,{'roleList':[{'roleName':role,'accountId':query.get('account_id')} for role in roles]})
+                self.reply(404,{})
+        server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
+        (root/'portal-port').write_text(str(server.server_address[1]))
+        server.serve_forever()
+        """
+        try Data(portalProgram.utf8).write(to: portalScript)
+        let portal = Process()
+        portal.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        portal.arguments = [portalScript.path, root.path]
+        portal.standardOutput = FileHandle.nullDevice; portal.standardError = FileHandle.nullDevice
+        try portal.run()
+        defer { if portal.isRunning { portal.terminate() } }
+        try check(try waitForFile(root.appendingPathComponent("portal-port")))
+        let endpoint = root.appendingPathComponent("aws-fixture/portal-endpoint")
+        // Without the fixture's endpoint file there is nowhere to ask.
+        try check(try request("aws.sso.directory", ["id": teamID])["code"] as? String == "signInRequired")
+        try Data(("http://127.0.0.1:" + (try String(contentsOf: root.appendingPathComponent("portal-port"), encoding: .utf8))).utf8).write(to: endpoint)
+        let directory = try request("aws.sso.directory", ["id": teamID])
+        let expectedAccounts: [[String: Any]] = [
+            ["accountId": "123456789012", "accountName": "Development", "email": "development@example.invalid", "roles": ["Developer", "ReadOnly"]],
+            ["accountId": "222222222222", "accountName": "Staging", "email": "staging@example.invalid", "roles": ["Audit"]]]
+        try check(NSArray(array: directory["accounts"] as? [[String: Any]] ?? []).isEqual(to: expectedAccounts))
+        try check(NSArray(array: directory["existing"] as? [[String: Any]] ?? []).isEqual(to: [["accountId": "123456789012", "roleName": "ReadOnly", "profileName": "alpha"]]))
+        try check(directory["truncated"] as? Bool == false && directory["error"] == nil && Set(directory.keys) == ["accounts", "existing", "truncated"])
+        try check(try secretFree(directory))
+        let portalCalls = String(decoding: try Data(contentsOf: root.appendingPathComponent("portal-calls.jsonl")), as: UTF8.self).split(separator: "\n")
+            .compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }
+        try check(portalCalls.count == 4 && portalCalls.allSatisfy { $0["authorized"] as? Bool == true && $0["cookie"] as? Bool == false })
+        try check(portalCalls.allSatisfy { ($0["query"] as? [String: String])?["max_result"] == "100" })
+        try check(!String(decoding: try Data(contentsOf: root.appendingPathComponent("portal-calls.jsonl")), as: UTF8.self).contains("tdb-test"))
+        // A legacy sign-in lists through its own cached token and reports
+        // its own profiles as already added.
+        let legacyListing = try request("aws.sso.directory", ["id": legacyID])
+        try check((legacyListing["accounts"] as? [[String: Any]])?.count == 2)
+        try check(NSArray(array: legacyListing["existing"] as? [[String: Any]] ?? []).isEqual(to: [["accountId": "123456789012", "roleName": "Legacy", "profileName": "legacy"]]))
+        try check(try request("aws.sso.directory", ["id": String(repeating: "0", count: 64)])["error"] != nil)
+        try check(try request("aws.sso.directory", ["id": "team"])["error"] != nil)
+        // An expired access token gets one AWS CLI refresh through a profile
+        // of the sign-in before asking the user to sign in again.
+        try writeToken("team", url: "https://example.awsapps.com/start", expires: -60)
+        let exportsBeforeListing = exports("alpha")
+        try check(try request("aws.sso.directory", ["id": teamID])["code"] as? String == "signInRequired")
+        try check(exports("alpha") == exportsBeforeListing + 1)
+        try writeToken("team", url: "https://example.awsapps.com/start")
+        // A token the portal refuses also asks for a sign-in.
+        try writeToken("empty", url: "https://empty.awsapps.com/start")
+        let refused = try String(contentsOf: cacheFile("empty"), encoding: .utf8).replacingOccurrences(of: "tdb-test-sso-token", with: "tdb-test-sso-token-revoked").replacingOccurrences(of: "us-east-1", with: "us-west-2")
+        try Data(refused.utf8).write(to: cacheFile("empty"))
+        let refusedListing = try request("aws.sso.directory", ["id": emptyID])
+        try check(refusedListing["code"] as? String == "signInRequired" && refusedListing["accounts"] == nil && (try secretFree(refusedListing)))
+        // No portal reachable is a connection problem, not a sign-in problem.
+        portal.terminate(); portal.waitUntilExit()
+        let unreachable = try request("aws.sso.directory", ["id": teamID])
+        try check(unreachable["code"] as? String == "network" && unreachable["error"] as? String == "AWS could not be reached. Check your connection and try again.")
+        try files.removeItem(at: endpoint)
+        try check(try text() == original)
+
+        // Adding a sign-in. A pasted portal URL is tidied, never trusted.
+        let saved = try request("aws.signIn.save", ["name": " fresh ", "startURL": "https://fresh.awsapps.com/start#/", "region": "EU-West-1 "])
+        let freshID = saved["signInId"] as? String ?? ""
+        let fresh = signIn(saved, "fresh")
+        try check(saved["error"] == nil && freshID.count == 64 && fresh["id"] as? String == freshID && titles(saved) == ["empty", "fresh", "legacy.awsapps.com", "team", "web"])
+        try check(fresh["startURL"] as? String == "https://fresh.awsapps.com/start" && fresh["region"] as? String == "eu-west-1" && fresh["state"] as? String == "signedOut")
+        try check(same(fresh["start"], ["ssoSession": "fresh"]) && (fresh["profileIds"] as? [String])?.isEmpty == true)
+        let withFresh = original + "\n[sso-session fresh]\nsso_start_url = https://fresh.awsapps.com/start\nsso_region = eu-west-1\nsso_registration_scopes = sso:account:access\n"
+        try check(try text() == withFresh)
+        for (payload, expected) in [(["name": "fresh", "startURL": "https://other.awsapps.com/start", "region": "us-east-1"], "already exists"),
+                                    (["name": "insecure", "startURL": "http://fresh.awsapps.com/start", "region": "us-east-1"], "https://"),
+                                    (["name": "bad]name", "startURL": "https://fresh.awsapps.com/start", "region": "us-east-1"], "square brackets"),
+                                    (["name": "region", "startURL": "https://fresh.awsapps.com/start", "region": "not a region"], "Region"),
+                                    (["name": "inject", "startURL": "https://fresh.awsapps.com/start\ncredential_process = /tmp/x", "region": "us-east-1"], "https://"),
+                                    (["name": "partial", "region": "us-east-1"], "Enter a name")] as [([String: Any], String)] {
+            try check((try request("aws.signIn.save", payload)["error"] as? String)?.contains(expected) == true)
+        }
+        try check(try text() == withFresh)
+
+        // Adding profiles from chosen accounts and roles. Each is checked
+        // once, because its sign-in is signed in, and none is shared.
+        let added = try request("aws.profile.add", ["signInId": teamID, "profiles": [
+            ["name": "team-dev", "accountId": "123456789012", "roleName": "Developer", "region": "US-East-2"],
+            ["name": "staging audit", "accountId": "222222222222", "roleName": "Audit"]]])
+        let addedIDs = profileIDs(added)
+        guard let teamDev = addedIDs["team-dev"], let staging = addedIDs["staging audit"] else { throw PeerFailure("The synthetic AWS profiles were not added.") }
+        try check(added["error"] == nil && signIn(added, "team")["profileIds"] as? [String] == [alpha, teamDev, staging].sorted())
+        let withProfiles = withFresh + "\n[profile team-dev]\nsso_session = team\nsso_account_id = 123456789012\nsso_role_name = Developer\nregion = us-east-2\n" +
+            "\n[profile staging audit]\nsso_session = team\nsso_account_id = 222222222222\nsso_role_name = Audit\n"
+        try check(try text() == withProfiles)
+        let addedChecked = try waitFor { state($0, teamDev) == "ready" && state($0, staging) == "ready" }
+        try check((addedChecked["sources"] as? [String])?.isEmpty == true && (addedChecked["accounts"] as? [[String: Any]])?.isEmpty == true)
+        try check(exports("team-dev") == 1 && exports("staging audit") == 1)
+        // A legacy sign-in gets profiles written its own way.
+        let legacyAdded = try request("aws.profile.add", ["signInId": legacyID, "profiles": [["name": "legacy-two", "accountId": "333333333333", "roleName": "Reader"]]])
+        try check(legacyAdded["error"] == nil && (signIn(legacyAdded, "legacy.awsapps.com")["profileIds"] as? [String])?.count == 2)
+        try check(try text().hasSuffix("\n[profile legacy-two]\nsso_start_url = https://legacy.awsapps.com/start\nsso_region = us-east-1\nsso_account_id = 333333333333\nsso_role_name = Reader\n"))
+        let withLegacyTwo = try text()
+        for (payload, expected) in [(["signInId": teamID, "profiles": [["name": "alpha", "accountId": "123456789012", "roleName": "Other"]]], "already exists"),
+                                    (["signInId": teamID, "profiles": [["name": "static-fixture", "accountId": "123456789012", "roleName": "Other"]]], "already exists"),
+                                    (["signInId": teamID, "profiles": [["name": "short", "accountId": "1234", "roleName": "Other"]]], "12 digit"),
+                                    (["signInId": teamID, "profiles": [["name": "role", "accountId": "123456789012", "roleName": "Other\ncredential_process = /tmp/x"]]], "role name"),
+                                    (["signInId": teamID, "profiles": [["name": "twice", "accountId": "123456789012", "roleName": "A"], ["name": "twice", "accountId": "123456789012", "roleName": "B"]]], "own name"),
+                                    (["signInId": teamID, "profiles": [[String: Any]]()], "at least one"),
+                                    (["signInId": web, "profiles": [["name": "console-member", "accountId": "123456789012", "roleName": "Other"]]], "SSO sign-in"),
+                                    (["signInId": String(repeating: "0", count: 64), "profiles": [["name": "orphan", "accountId": "123456789012", "roleName": "Other"]]], "SSO sign-in")] as [([String: Any], String)] {
+            try check((try request("aws.profile.add", payload)["error"] as? String)?.contains(expected) == true)
+        }
+        try check(try text() == withLegacyTwo)
+
+        // Editing a profile. A rename or a Region change keeps what the
+        // profile is; a different account or role makes it another profile.
+        let renamed = try request("aws.profile.update", ["profileId": teamDev, "name": "team-dev", "changes": ["name": "team developer", "region": "us-west-1"]])
+        try check(renamed["error"] == nil && profileIDs(renamed)["team developer"] == teamDev && profileIDs(renamed)["team-dev"] == nil)
+        try check(try text().contains("\n[profile team developer]\nsso_session = team\nsso_account_id = 123456789012\nsso_role_name = Developer\nregion = us-west-1\n"))
+        try check((try request("aws.profile.update", ["profileId": teamDev, "name": "team-dev", "changes": ["region": "us-east-1"]])["error"] as? String)?.contains("changed in your AWS configuration") == true)
+        try check((try request("aws.profile.update", ["profileId": teamDev, "name": "team developer", "changes": ["name": "alpha"]])["error"] as? String)?.contains("already exists") == true)
+        try check(try request("aws.profile.update", ["profileId": teamDev, "name": "team developer", "changes": ["credential_process": "/tmp/x"]])["error"] != nil)
+        try check(try request("aws.profile.update", ["profileId": teamDev, "name": "team developer", "changes": ["region": 7]])["error"] != nil)
+        try check((try request("aws.profile.update", ["profileId": web, "name": "web", "changes": ["accountId": "111111111111"]])["error"] as? String)?.contains("console sign-in") == true)
+        let webRenamed = try request("aws.profile.update", ["profileId": web, "name": "web", "changes": ["name": "web console", "region": "eu-west-1"]])
+        try check(profileIDs(webRenamed)["web console"] == web && signIn(webRenamed, "web console")["state"] as? String == "signedIn")
+        // Sharing follows a rename, and stops before the profile comes to
+        // mean a different role.
+        try check(try request("aws.source.enable", ["profileId": alpha])["error"] == nil)
+        let shared = try waitFor { state($0, alpha) == "ready" && ($0["accounts"] as? [[String: Any]])?.count == 1 }
+        try check(shared["sources"] as? [String] == [alpha] && same(signIn(shared, "team")["start"], ["ssoSession": "team"]))
+        let sourceRenamed = try request("aws.profile.update", ["profileId": alpha, "name": "alpha", "changes": ["name": "alpha main"]])
+        try check(sourceRenamed["error"] == nil && sourceRenamed["sources"] as? [String] == [alpha] && profileIDs(sourceRenamed)["alpha main"] == alpha)
+        let stillShared = try waitFor { state($0, alpha) == "ready" && ($0["accounts"] as? [[String: Any]])?.first?["available"] as? Bool == true }
+        try check(stillShared["sources"] as? [String] == [alpha])
+        let repointed = try request("aws.profile.update", ["profileId": alpha, "name": "alpha main", "changes": ["roleName": "Operator"]])
+        let operatorID = profileIDs(repointed)["alpha main"] ?? ""
+        try check(repointed["error"] == nil && operatorID.count == 64 && operatorID != alpha)
+        try check((repointed["sources"] as? [String])?.isEmpty == true && (repointed["accounts"] as? [[String: Any]])?.isEmpty == true)
+        let repointedChecked = try waitFor { state($0, operatorID) == "ready" }
+        try check((repointedChecked["sources"] as? [String])?.isEmpty == true && state(repointedChecked, alpha) == nil)
+        try check(try text().hasPrefix(untouched + "[profile alpha main]\nsso_session = team\nsso_account_id = 123456789012\nsso_role_name = Operator\nregion = us-east-1\n\n[profile legacy]\n"))
+
+        // Deleting a profile. A shared one stops sharing first.
+        try check(try request("aws.source.enable", ["profileId": staging])["error"] == nil)
+        _ = try waitFor { state($0, staging) == "ready" && ($0["accounts"] as? [[String: Any]])?.count == 1 }
+        try check((try request("aws.profile.delete", ["profileId": teamDev, "name": "staging audit"])["error"] as? String)?.contains("changed in your AWS configuration") == true)
+        let deleted = try request("aws.profile.delete", ["profileId": staging, "name": "staging audit"])
+        try check(deleted["error"] == nil && profileIDs(deleted)["staging audit"] == nil && (deleted["sources"] as? [String])?.isEmpty == true && (deleted["accounts"] as? [[String: Any]])?.isEmpty == true)
+        try check(!(try text()).contains("staging audit") && state(deleted, staging) == nil)
+        try check(try request("aws.profile.delete", ["profileId": staging, "name": "staging audit"])["error"] != nil)
+        try check(try request("aws.profile.delete", ["profileId": staging, "name": "static-fixture"])["error"] != nil)
+        try check(try text().hasPrefix(untouched))
+
+        // Editing a sign-in. A rename keeps it signed in and keeps what was
+        // learned about its length; its profiles follow.
+        let teamBefore = signIn(try request("aws.catalog"), "team")
+        let teamRenamed = try request("aws.signIn.save", ["id": teamID, "name": "team renamed", "startURL": "https://example.awsapps.com/start", "region": "us-east-1"])
+        let renamedID = teamRenamed["signInId"] as? String ?? ""
+        let renamedEntry = signIn(teamRenamed, "team renamed")
+        try check(teamRenamed["error"] == nil && renamedID.count == 64 && renamedID != teamID && renamedEntry["id"] as? String == renamedID && signIn(teamRenamed, "team").isEmpty)
+        try check(renamedEntry["state"] as? String == "signedIn" && renamedEntry["signedInAt"] as? Double == teamBefore["signedInAt"] as? Double && teamBefore["signedInAt"] != nil)
+        try check(renamedEntry["profileIds"] as? [String] == [operatorID, teamDev].sorted() && same(renamedEntry["start"], ["ssoSession": "team renamed"]))
+        try check(try text().contains("[sso-session team renamed]\nsso_start_url = https://example.awsapps.com/start\nsso_region = us-east-1\n") && !(try text()).contains("sso_session = team\n"))
+        try check(files.fileExists(atPath: cacheFile("team renamed").path) && !files.fileExists(atPath: cacheFile("team").path))
+        // A legacy sign-in becomes a named one in place.
+        let converted = try request("aws.signIn.save", ["id": legacyID, "name": "legacy named", "startURL": "https://legacy.awsapps.com/start", "region": "us-east-1"])
+        let convertedEntry = signIn(converted, "legacy named")
+        try check(converted["error"] == nil && convertedEntry["id"] as? String == converted["signInId"] as? String && (convertedEntry["profileIds"] as? [String])?.contains(legacy) == true)
+        try check(same(convertedEntry["start"], ["ssoSession": "legacy named"]) && !(try text()).contains("sso_start_url = https://legacy.awsapps.com/start\nsso_region = us-east-1\nsso_account_id"))
+        try check(profileIDs(converted)["legacy"] == legacy && profileIDs(converted)["legacy-two"] != nil)
+        // Pointing a sign-in at another portal makes its profiles different
+        // profiles, so it is signed out and nothing stale is reported.
+        let moved = try request("aws.signIn.save", ["id": freshID, "name": "fresh", "startURL": "https://moved.awsapps.com/start", "region": "us-east-2"])
+        try check(moved["error"] == nil && moved["signInId"] as? String != freshID && signIn(moved, "fresh")["startURL"] as? String == "https://moved.awsapps.com/start")
+        try check((try request("aws.signIn.save", ["id": freshID, "name": "fresh", "startURL": "https://moved.awsapps.com/start", "region": "us-east-2"])["error"] as? String)?.contains("no longer in your AWS configuration") == true)
+        try check((try request("aws.signIn.save", ["id": renamedID, "name": "empty", "startURL": "https://example.awsapps.com/start", "region": "us-east-1"])["error"] as? String)?.contains("already exists") == true)
+        try check(try request("aws.signIn.save", ["id": web, "name": "web-session", "startURL": "https://example.awsapps.com/start", "region": "us-east-1"])["error"] != nil)
+        try check(try text().hasPrefix(untouched))
+
+        // A new console-login profile. The browser sign-in happens against a
+        // private file; the profile reaches the configuration only afterwards.
+        let beforeConsole = try text()
+        try Data().write(to: delay)
+        let consoleStart = try request("aws.console.add", ["name": " console new ", "region": "US-East-2"])
+        try check(consoleStart["accepted"] as? Bool == true && consoleStart["profileName"] as? String == "console new" && UUID(uuidString: consoleStart["signInAttempt"] as? String ?? "") != nil)
+        try check(try waitForFile(started))
+        let consoleDuring = try request("aws.catalog")
+        let pending = consoleDuring["pendingSignIn"] as? [String: Any] ?? [:]
+        try check(pending["kind"] as? String == "console" && pending["name"] as? String == "console new" && pending["attempt"] as? String == consoleStart["signInAttempt"] as? String)
+        try check(pending["id"] as? String == consoleDuring["signInProfile"] as? String && (pending["id"] as? String)?.count == 64 && pending.count == 4)
+        try check(try text() == beforeConsole && profileIDs(consoleDuring)["console new"] == nil && (try pendingFiles()).count == 1)
+        try check((try request("aws.console.add", ["name": "second", "region": "us-east-1"])["error"] as? String)?.contains("Complete or cancel") == true)
+        let consoleAdded = try waitFor { profileIDs($0)["console new"] != nil }
+        try files.removeItem(at: delay); try files.removeItem(at: started)
+        let consoleID = profileIDs(consoleAdded)["console new"] ?? ""
+        try check(try text() == beforeConsole + "\n[profile console new]\nlogin_session = arn:aws:iam::123456789012:user/synthetic-console\nregion = us-east-2\n")
+        try check(consoleAdded["pendingSignIn"] == nil && consoleAdded["signInProfile"] as? String == "" && (try pendingFiles()).isEmpty)
+        let consoleEntry = signIn(consoleAdded, "console new")
+        try check(consoleEntry["id"] as? String == consoleID && consoleEntry["kind"] as? String == "console" && consoleEntry["state"] as? String == "signedIn" && consoleEntry["detail"] as? String == "synthetic-console")
+        try check(abs((consoleEntry["signedInAt"] as? Double ?? 0) - Date().timeIntervalSince1970) < 30 && consoleEntry["expectedEnd"] == nil && consoleEntry["endIsEstimate"] as? Bool == false)
+        let consoleChecked = try waitFor { state($0, consoleID) == "ready" }
+        try check((consoleChecked["sources"] as? [String])?.isEmpty == true && (try secretFree(consoleChecked)))
+        let consoleCall = calls().last { $0["operation"] as? String == "login" && $0["profile"] as? String == "console new" }
+        try check(consoleCall?["config"] as? String == "[profile console new]\nregion = us-east-2\n")
+        // Cancelled or failed, a console sign-in leaves nothing behind.
+        let afterConsole = try text()
+        try Data().write(to: delay)
+        let cancelled = try request("aws.console.add", ["name": "console cancelled", "region": "us-east-1"])
+        try check(try waitForFile(started))
+        try check(try request("aws.signIn.cancel", ["signInAttempt": cancelled["signInAttempt"] as? String ?? ""])["accepted"] as? Bool == true)
+        try files.removeItem(at: delay); try files.removeItem(at: started)
+        settle(1.2)
+        let afterCancel = try request("aws.catalog")
+        try check(afterCancel["pendingSignIn"] == nil && afterCancel["signInProfile"] as? String == "" && profileIDs(afterCancel)["console cancelled"] == nil)
+        try check(try text() == afterConsole && (try pendingFiles()).isEmpty)
+        try Data("1".utf8).write(to: root.appendingPathComponent("signin-fail"))
+        try check(try request("aws.console.add", ["name": "console failed", "region": "us-east-1"])["accepted"] as? Bool == true)
+        _ = try waitFor { $0["signInProfile"] as? String == "" }
+        try files.removeItem(at: root.appendingPathComponent("signin-fail"))
+        try check(try text() == afterConsole && (try pendingFiles()).isEmpty && profileIDs(try request("aws.catalog"))["console failed"] == nil)
+        for (payload, expected) in [(["name": "console new", "region": "us-east-1"], "already exists"), (["name": "alpha main", "region": "us-east-1"], "already exists"),
+                                    (["name": "static-fixture", "region": "us-east-1"], "already exists"), (["name": "bad]name", "region": "us-east-1"], "square brackets"),
+                                    (["name": "no region", "region": ""], "Region"), (["name": "no region"], "Enter a profile name")] as [([String: Any], String)] {
+            try check((try request("aws.console.add", payload)["error"] as? String)?.contains(expected) == true)
+        }
+        try check(try text() == afterConsole && (try pendingFiles()).isEmpty)
+        // Deleting a console-login profile removes its sign-in entry.
+        let consoleDeleted = try request("aws.profile.delete", ["profileId": consoleID, "name": "console new"])
+        try check(consoleDeleted["error"] == nil && signIn(consoleDeleted, "console new").isEmpty && (try text()) == beforeConsole)
+
+        // Removing a sign-in. Its profiles go only when asked, and a shared
+        // profile stops sharing first.
+        try check(try request("aws.source.enable", ["profileId": teamDev])["error"] == nil)
+        _ = try waitFor { state($0, teamDev) == "ready" && ($0["accounts"] as? [[String: Any]])?.count == 1 }
+        let refusedDelete = try request("aws.signIn.delete", ["id": renamedID])
+        try check((refusedDelete["error"] as? String)?.contains("still has 2 profiles") == true && (try text()) == beforeConsole)
+        try check(try request("aws.signIn.delete", ["id": renamedID, "deleteProfiles": "yes"])["error"] != nil)
+        try check(try request("aws.signIn.delete", ["id": web])["error"] != nil)
+        let teamDeleted = try request("aws.signIn.delete", ["id": renamedID, "deleteProfiles": true])
+        try check(teamDeleted["error"] == nil && signIn(teamDeleted, "team renamed").isEmpty && profileIDs(teamDeleted)["alpha main"] == nil && profileIDs(teamDeleted)["team developer"] == nil)
+        try check((teamDeleted["sources"] as? [String])?.isEmpty == true && (teamDeleted["accounts"] as? [[String: Any]])?.isEmpty == true && state(teamDeleted, teamDev) == nil)
+        try check(!(try text()).contains("team renamed") && !(try text()).contains("alpha main") && !(try text()).contains("team developer"))
+        let freshDeleted = try request("aws.signIn.delete", ["id": moved["signInId"] as? String ?? ""])
+        try check(freshDeleted["error"] == nil && titles(freshDeleted) == ["empty", "legacy named", "web console"])
+        try check((try request("aws.signIn.delete", ["id": renamedID, "deleteProfiles": true])["error"] as? String)?.contains("no longer in your AWS configuration") == true)
+        // Everything TerminalDB did not add is still exactly as written.
+        try check(try text() == untouched +
+            "[profile legacy]\nsso_account_id = 123456789012\nsso_role_name = Legacy\nsso_session = legacy named\n\n" +
+            "[profile web console]\nlogin_session = arn:aws:iam::123456789012:user/synthetic-web\nregion = eu-west-1\n\n" +
+            "[sso-session empty]\nsso_start_url = https://empty.awsapps.com/start\nsso_region = us-west-2\n\n" +
+            "[profile legacy-two]\nsso_account_id = 333333333333\nsso_role_name = Reader\nsso_session = legacy named\n\n" +
+            "[sso-session legacy named]\nsso_start_url = https://legacy.awsapps.com/start\nsso_region = us-east-1\nsso_registration_scopes = sso:account:access\n")
+
+        // A configuration that cannot be saved is reported, and every edit
+        // is refused with the same explanation.
+        let beforeReadOnly = try text()
+        try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: root.appendingPathComponent("aws-fixture").path)
+        defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.appendingPathComponent("aws-fixture").path) }
+        let readOnly = try request("aws.catalog")
+        let issue = readOnly["configIssue"] as? String ?? ""
+        try check(readOnly["configWritable"] as? Bool == false && issue.contains("read-only") && signIns(readOnly).allSatisfy { $0["editable"] as? Bool == false })
+        try check(titles(readOnly) == ["empty", "legacy named", "web console"])
+        for (operation, payload) in [("aws.signIn.save", ["name": "blocked", "startURL": "https://blocked.awsapps.com/start", "region": "us-east-1"]),
+                                     ("aws.signIn.delete", ["id": emptyID]), ("aws.console.add", ["name": "blocked", "region": "us-east-1"]),
+                                     ("aws.profile.add", ["signInId": emptyID, "profiles": [["name": "blocked", "accountId": "123456789012", "roleName": "Other"]]]),
+                                     ("aws.profile.update", ["profileId": legacy, "name": "legacy", "changes": ["region": "us-east-1"]]),
+                                     ("aws.profile.delete", ["profileId": legacy, "name": "legacy"])] as [(String, [String: Any])] {
+            try check(try request(operation, payload)["error"] as? String == issue)
+        }
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.appendingPathComponent("aws-fixture").path)
+        try check(try text() == beforeReadOnly && (try request("aws.catalog")["configWritable"] as? Bool) == true)
+        // Deleting the last sign-in without profiles leaves the rest alone.
+        let emptyDeleted = try request("aws.signIn.delete", ["id": emptyID])
+        try check(emptyDeleted["error"] == nil && titles(emptyDeleted) == ["legacy named", "web console"] && !(try text()).contains("[sso-session empty]"))
+        try check(try secretFree(emptyDeleted))
         return count
     }
 }

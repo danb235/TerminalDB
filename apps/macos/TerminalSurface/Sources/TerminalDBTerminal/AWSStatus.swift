@@ -3,7 +3,17 @@ import Foundation
 enum SharedAWSRemotePolicy {
     static let readOperations: Set<String> = ["aws.status", "aws.catalog"]
     static let remoteManagement: Set<String> = ["aws.check", "aws.refresh", "aws.use", "aws.source.enable", "aws.remove"]
-    static let receiptOperations = remoteManagement.union(["aws.share", "aws.signIn.start", "aws.signIn.cancel"])
+    // Editing ~/.aws/config and listing a sign-in's accounts happen only on
+    // the Mac that owns the configuration, never for a remote terminal.
+    static let localConfiguration: Set<String> = ["aws.signIn.save", "aws.signIn.delete", "aws.profile.add", "aws.console.add",
+                                                  "aws.profile.update", "aws.profile.delete"]
+    static let localManagement: Set<String> = localConfiguration.union(["aws.sso.directory", "aws.session.configure"])
+    static let receiptOperations = remoteManagement.union(["aws.share", "aws.signIn.start", "aws.signIn.cancel"]).union(localConfiguration)
+
+    // The only AWS operations a paired Mac may send for a remote terminal.
+    static func allowsRemote(_ operation: String) -> Bool {
+        readOperations.contains(operation) || remoteManagement.contains(operation)
+    }
 
     static func controls(attached: Bool, lease: PeerControlLease?, principal: String, generation: UInt64?) -> Bool {
         guard attached, let generation else { return false }
@@ -11,7 +21,7 @@ enum SharedAWSRemotePolicy {
     }
 
     static func capabilities(local: Bool, controlling: Bool) -> [String: Any] {
-        let allowed = local ? receiptOperations : (controlling ? remoteManagement : [])
+        let allowed = local ? receiptOperations.union(localManagement) : (controlling ? remoteManagement : [])
         return ["allowedOperations": Array(allowed).sorted(), "canManage": local || controlling,
                 "requiresControl": !local && !controlling, "canSignIn": local]
     }
@@ -157,6 +167,32 @@ final class SharedAWSStatusCache {
         func fields(_ value: [String: Any], _ keys: [String]) -> [String: Any] {
             value.filter { keys.contains($0.key) }
         }
+        // Newer entries are also checked by type, so a field can only carry
+        // bounded text, a finite number, a boolean or a list of identifiers.
+        func text(_ value: Any?, limit: Int = 2048) -> String? {
+            guard let value = value as? String, value.utf8.count <= limit else { return nil }
+            return value
+        }
+        func number(_ value: Any?) -> Double? {
+            guard let value = value as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(), value.doubleValue.isFinite else { return nil }
+            return value.doubleValue
+        }
+        func flag(_ value: Any?) -> Bool? {
+            guard let value = value as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() else { return nil }
+            return value.boolValue
+        }
+        func identifiers(_ value: Any?) -> [String]? {
+            guard let value = value as? [String], value.count <= 256, value.allSatisfy({ $0.utf8.count <= 128 }) else { return nil }
+            return value
+        }
+        func typed(_ value: [String: Any], strings: [String] = [], numbers: [String] = [], flags: [String] = [], lists: [String] = []) -> [String: Any] {
+            var item: [String: Any] = [:]
+            for key in strings { item[key] = text(value[key]) }
+            for key in numbers { item[key] = number(value[key]) }
+            for key in flags { item[key] = flag(value[key]) }
+            for key in lists { item[key] = identifiers(value[key]) }
+            return item
+        }
         let profileKeys = ["id", "name", "kind", "region", "ssoStartURL", "ssoRegion", "accountID", "roleName", "loginSession", "ssoSessionName"]
         func profile(_ value: Any?) -> [String: Any]? { (value as? [String: Any]).map { fields($0, profileKeys) } }
         var safe: [String: Any] = [:]
@@ -173,9 +209,27 @@ final class SharedAWSStatusCache {
         }
         for key in ["authentication", "sourceChecks"] {
             if let entries = raw[key] as? [String: [String: Any]] {
-                safe[key] = entries.mapValues { fields($0, key == "authentication" ? ["state", "sessionName", "expiresAt"] : ["state", "checkedAt", "expiresAt", "needsSharedRenewal"]) }
+                safe[key] = entries.mapValues { fields($0, key == "authentication" ? ["state", "sessionName", "sessionId", "expiresAt"] : ["state", "checkedAt", "expiresAt", "needsSharedRenewal"]) }
             }
         }
+        if let sessions = raw["ssoSessions"] as? [[String: Any]] {
+            safe["ssoSessions"] = sessions.prefix(256).map {
+                typed($0, strings: ["id", "name", "startURL", "state", "durationSource"], numbers: ["signedInAt", "expectedEnd", "endedAt", "duration"],
+                      flags: ["canRestart"], lists: ["profileIds"])
+            }
+        }
+        if let signIns = raw["signIns"] as? [[String: Any]] {
+            safe["signIns"] = signIns.prefix(512).map { value -> [String: Any] in
+                var item = typed(value, strings: ["id", "kind", "name", "detail", "startURL", "region", "state", "durationSource"],
+                                 numbers: ["signedInAt", "expectedEnd", "endedAt", "duration"],
+                                 flags: ["endIsEstimate", "canRestart", "canConfigure", "editable"], lists: ["profileIds"])
+                if let start = value["start"] as? [String: Any] { item["start"] = typed(start, strings: ["profileId", "ssoSession"], flags: ["enroll"]) }
+                return item
+            }
+        }
+        if let pending = raw["pendingSignIn"] as? [String: Any] { safe["pendingSignIn"] = typed(pending, strings: ["id", "kind", "name", "attempt"]) }
+        safe["configWritable"] = flag(raw["configWritable"])
+        safe["configIssue"] = text(raw["configIssue"], limit: 512)
         return safe
     }
 }

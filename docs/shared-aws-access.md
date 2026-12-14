@@ -207,7 +207,28 @@ Static keys, assume-role chains, arbitrary external credential processes, and we
 identity profiles are not exported. Standard, user-owned `~/.aws/config` files
 are supported; symlinked or unsafe configurations require manual review.
 
-References: [external process credentials](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sourcing-external.html),
+Adding, editing and deleting sign-ins and profiles happens only on the Mac
+that owns `~/.aws/config`; a paired Mac cannot request it. Each edit takes the
+configuration lock, keeps a private copy of the previous file, changes only the
+named sections and replaces the file atomically. Comments, unknown settings and
+other sections are left exactly as written. A new console-login profile is
+added only after its browser sign-in succeeded.
+
+To offer the accounts and roles of an IAM Identity Center sign-in, TerminalDB
+asks the access portal directly (ListAccounts and ListAccountRoles) over HTTPS.
+The host is derived from the sign-in's validated Region, redirects are refused,
+and the pages, entries, response sizes and total time are bounded. The cached
+access token is read for that request only. It is not logged, returned to a
+window, or passed in process arguments.
+
+After a sign-in completes, and hourly while it stays signed in, TerminalDB
+checks each of its configured profiles. These checks never share a profile or
+change the configuration, and a signed-out sign-in is never checked.
+
+References: [portal ListAccounts](https://docs.aws.amazon.com/singlesignon/latest/PortalAPIReference/API_ListAccounts.html),
+[portal ListAccountRoles](https://docs.aws.amazon.com/singlesignon/latest/PortalAPIReference/API_ListAccountRoles.html),
+[console sign-in for the AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html),
+[external process credentials](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sourcing-external.html),
 [credential export](https://docs.aws.amazon.com/cli/latest/reference/configure/export-credentials.html),
 [IAM Identity Center token scope](https://docs.aws.amazon.com/singlesignon/latest/OIDCAPIReference/Welcome.html),
 and [AWS session semantics](https://docs.aws.amazon.com/singlesignon/latest/userguide/authconcept.html).

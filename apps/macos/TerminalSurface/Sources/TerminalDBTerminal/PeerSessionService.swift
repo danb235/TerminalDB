@@ -83,7 +83,7 @@ public final class TDBSessionServer: NSObject {
         if operation.hasPrefix("aws.") {
             let local = client.principal.hasPrefix("local:")
             let requestPrincipal = client.principal
-            guard local || SharedAWSRemotePolicy.readOperations.contains(operation) || SharedAWSRemotePolicy.remoteManagement.contains(operation) else {
+            guard local || SharedAWSRemotePolicy.allowsRemote(operation) else {
                 inFlight.remove(receiptKey)
                 let denied: [String: Any] = ["type": "reply", "requestId": requestID, "error": "Manage AWS access on this Mac."]
                 if SharedAWSRemotePolicy.receiptOperations.contains(operation) { receipts.remember(principal: requestPrincipal, request: requestID, result: denied) }

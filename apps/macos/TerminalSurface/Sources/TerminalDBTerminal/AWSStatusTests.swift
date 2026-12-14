@@ -105,6 +105,65 @@ enum AWSStatusTests {
         try check(((cache.envelope(now: now)["catalog"] as? [String: Any])?["accounts"] as? [[String: Any]])?.first?["incomingAvailable"] as? Bool == true)
         try check(((cache.envelope(now: now)["catalog"] as? [String: Any])?["accounts"] as? [[String: Any]])?.first?["incomingExpires"] as? Double == expiry - 30)
 
+        // Every UI reads the catalog through this cache, so the sign-in keys
+        // must survive it, field by field, and nothing else may ride along.
+        let sessionID = String(repeating: "a", count: 64)
+        let signIn: [String: Any] = [
+            "id": sessionID, "kind": "sso", "name": "shared-session", "detail": "example.awsapps.com",
+            "startURL": "https://example.awsapps.com/start", "region": "us-east-1", "profileIds": [native.id, alias.id].sorted(),
+            "state": "signedIn", "signedInAt": now.timeIntervalSince1970 - 600, "expectedEnd": now.timeIntervalSince1970 + 3000,
+            "endIsEstimate": true, "endedAt": now.timeIntervalSince1970 - 900, "duration": 3600.0, "durationSource": "learned",
+            "canRestart": true, "canConfigure": true, "editable": true,
+            "start": ["ssoSession": "shared-session", "accessToken": "tdb-test-must-not-enter-status"],
+            "accessToken": "tdb-test-must-not-enter-status", "refreshToken": ["tdb-test-must-not-enter-status"]]
+        let console: [String: Any] = [
+            "id": receiver.id, "kind": "console", "name": "console", "detail": "synthetic", "startURL": "", "region": "",
+            "profileIds": [receiver.id], "state": "signedOut", "endIsEstimate": false, "canRestart": false, "canConfigure": false,
+            "editable": false, "start": ["profileId": receiver.id, "enroll": false, "descriptor": ["secret": "tdb-test-must-not-enter-status"]],
+            // A field of the wrong type is dropped rather than passed through.
+            "expectedEnd": "tdb-test-must-not-enter-status", "canRestartReason": "tdb-test-must-not-enter-status"]
+        var full = catalog
+        full["signIns"] = [signIn, console]
+        full["ssoSessions"] = [["id": sessionID, "name": "shared-session", "startURL": "https://example.awsapps.com/start",
+                                "profileIds": [native.id], "state": "signedIn", "signedInAt": now.timeIntervalSince1970 - 600,
+                                "expectedEnd": now.timeIntervalSince1970 + 3000, "duration": 3600.0, "durationSource": "learned",
+                                "canRestart": true, "clientSecret": "tdb-test-must-not-enter-status"]]
+        full["configWritable"] = false
+        full["configIssue"] = "The AWS configuration folder is read-only."
+        full["pendingSignIn"] = ["id": sessionID, "kind": "console", "name": "new-console", "attempt": "00000000-0000-4000-8000-000000000001", "dpopKey": "tdb-test-must-not-enter-status"]
+        full["authentication"] = [native.id: ["state": "current", "sessionId": sessionID, "sessionName": "shared-session"]]
+        full["signInSecrets"] = ["tdb-test-must-not-enter-status"]
+        try check(cache.replace(full, ticket: cache.ticket(), now: now))
+        let fullEnvelope = cache.envelope(now: now)
+        let cached = fullEnvelope["catalog"] as? [String: Any] ?? [:]
+        try check(fullEnvelope["state"] as? String == "ready")
+        let serialized = String(decoding: try JSONSerialization.data(withJSONObject: fullEnvelope), as: UTF8.self)
+        try check(!serialized.contains("tdb-test-must-not-enter-status") && serialized.contains("shared-session"))
+        let cachedSignIns = cached["signIns"] as? [[String: Any]] ?? []
+        try check(cachedSignIns.count == 2)
+        var expected = signIn
+        expected["start"] = ["ssoSession": "shared-session"]; expected.removeValue(forKey: "accessToken"); expected.removeValue(forKey: "refreshToken")
+        try check(NSDictionary(dictionary: cachedSignIns.first ?? [:]).isEqual(to: expected))
+        var expectedConsole = console
+        expectedConsole["start"] = ["profileId": receiver.id, "enroll": false]
+        expectedConsole.removeValue(forKey: "expectedEnd"); expectedConsole.removeValue(forKey: "canRestartReason")
+        try check(NSDictionary(dictionary: cachedSignIns.last ?? [:]).isEqual(to: expectedConsole))
+        // Booleans stay booleans and numbers stay numbers through the cache.
+        try check(cachedSignIns.first?["endIsEstimate"] as? Bool == true && cachedSignIns.last?["endIsEstimate"] as? Bool == false)
+        try check(cachedSignIns.first?["expectedEnd"] as? Double == now.timeIntervalSince1970 + 3000)
+        let cachedSessions = cached["ssoSessions"] as? [[String: Any]] ?? []
+        try check(cachedSessions.count == 1 && cachedSessions[0]["id"] as? String == sessionID && cachedSessions[0]["state"] as? String == "signedIn")
+        try check(cachedSessions[0]["expectedEnd"] as? Double == now.timeIntervalSince1970 + 3000 && cachedSessions[0]["canRestart"] as? Bool == true)
+        try check(cachedSessions[0]["profileIds"] as? [String] == [native.id] && cachedSessions[0]["clientSecret"] == nil)
+        try check(cached["configWritable"] as? Bool == false && cached["configIssue"] as? String == "The AWS configuration folder is read-only.")
+        try check((cached["pendingSignIn"] as? [String: Any])?["name"] as? String == "new-console" && (cached["pendingSignIn"] as? [String: Any])?.count == 4)
+        try check((cached["authentication"] as? [String: [String: Any]])?[native.id]?["sessionId"] as? String == sessionID)
+        try check(cached["signInSecrets"] == nil)
+        // A catalog from an older service simply has no sign-in keys.
+        try check(cache.replace(catalog, ticket: cache.ticket(), now: now))
+        let olderCatalog = cache.envelope(now: now)["catalog"] as? [String: Any] ?? [:]
+        try check(olderCatalog["signIns"] == nil && olderCatalog["configWritable"] == nil && olderCatalog["configIssue"] == nil)
+
         var lease = PeerControlLease()
         let generation = lease.acquire("paired-viewer")
         try check(SharedAWSRemotePolicy.controls(attached: true, lease: lease, principal: "paired-viewer", generation: generation))
@@ -116,6 +175,28 @@ enum AWSStatusTests {
         for operation in ["aws.credentials", "aws.signIn.start", "aws.signIn.cancel", "aws.sync.export", "aws.sync.import", "aws.share"] {
             try check(!SharedAWSRemotePolicy.remoteManagement.contains(operation))
         }
+        // Editing the AWS configuration and listing a sign-in's accounts are
+        // for the Mac that owns the configuration. A paired Mac, controlling
+        // the session or not, is refused before the service sees the request.
+        let localOnly = ["aws.signIn.save", "aws.signIn.delete", "aws.sso.directory", "aws.profile.add", "aws.console.add",
+                         "aws.profile.update", "aws.profile.delete", "aws.session.configure"]
+        for operation in localOnly {
+            try check(!SharedAWSRemotePolicy.allowsRemote(operation) && !SharedAWSRemotePolicy.remoteManagement.contains(operation))
+            try check(!SharedAWSRemotePolicy.readOperations.contains(operation))
+            try check((SharedAWSRemotePolicy.capabilities(local: true, controlling: false)["allowedOperations"] as? [String])?.contains(operation) == true)
+            try check((SharedAWSRemotePolicy.capabilities(local: false, controlling: true)["allowedOperations"] as? [String])?.contains(operation) == false)
+        }
+        try check((SharedAWSRemotePolicy.capabilities(local: false, controlling: false)["allowedOperations"] as? [String])?.isEmpty == true)
+        for operation in ["aws.status", "aws.catalog", "aws.check", "aws.refresh", "aws.use", "aws.source.enable", "aws.remove"] {
+            try check(SharedAWSRemotePolicy.allowsRemote(operation))
+        }
+        for operation in ["aws.signIn.start", "aws.signIn.cancel", "aws.credentials", "aws.sync.export", "aws.unknown", ""] {
+            try check(!SharedAWSRemotePolicy.allowsRemote(operation))
+        }
+        // The configuration edits are not safe to repeat, so a retried
+        // request is answered from its receipt. A listing is just read again.
+        for operation in SharedAWSRemotePolicy.localConfiguration { try check(SharedAWSRemotePolicy.receiptOperations.contains(operation)) }
+        try check(!SharedAWSRemotePolicy.receiptOperations.contains("aws.sso.directory"))
         try check(!SharedAWSRemotePolicy.receiptOperations.contains("aws.credentials"))
         try check(!SharedAWSRemotePolicy.receiptOperations.contains("aws.sync.export"))
         let observer = SharedAWSRemotePolicy.capabilities(local: false, controlling: false)
