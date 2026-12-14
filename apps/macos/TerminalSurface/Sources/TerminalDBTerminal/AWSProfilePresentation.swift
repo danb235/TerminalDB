@@ -44,7 +44,7 @@ struct AWSSourceCheck {
         case "signInRequired": return "AWS requires a new sign-in to renew access."
         case "networkUnavailable": return "AWS could not be reached. Check this Mac’s internet connection."
         case "accessDenied": return "AWS denied access to this account or role. Check its permissions."
-        case "checkFailed": return "Access could not be checked. Try Check Access again."
+        case "checkFailed": return "Access could not be checked. TerminalDB checks again automatically."
         default: return "Access has not been checked yet."
         }
     }
@@ -58,7 +58,7 @@ enum AWSProfileRowAction: Equatable {
         switch self {
         case .signIn: return "Sign In"
         case .signInAgain: return "Sign In Again"
-        case .shareAccess: return "Share Access"
+        case .shareAccess: return "Share with Approved Macs"
         case .useSharedAccess: return "Use on This Mac"
         case .syncNow: return "Sync Now"
         case .refreshAccess: return "Refresh Access"
@@ -163,7 +163,7 @@ struct AWSProfilePresentation {
             (expiration.map { $0.isFinite && $0 > now.timeIntervalSince1970 } ?? false)
         if !incomingRecovery && !sourceCheck.needsSharedRenewal && (sourceCheck.state == "accessDenied" || sourceCheck.state == "checkFailed") {
             state.primaryAction = sourceCheck.state == "accessDenied" ? .accessDenied : .checkFailed
-            state.availabilityText = sourceCheck.state == "accessDenied" ? "Review this role’s permissions in Details" : "Open Details to check access again"
+            state.availabilityText = sourceCheck.state == "accessDenied" ? "Review this role’s permissions in AWS" : "TerminalDB checks again automatically"
             state.needsAttention = true
             return state
         }
@@ -174,7 +174,7 @@ struct AWSProfilePresentation {
                 state.availabilityText = "Ready to use"
             } else if !isSource && !receiver {
                 state.primaryAction = .shareAccess
-                state.availabilityText = "Ready · Not shared"
+                state.availabilityText = "Ready"
             } else {
                 state.primaryAction = .ready
                 state.availabilityText = isSource ? "Renews automatically" : "Updates automatically when connected"
@@ -184,8 +184,8 @@ struct AWSProfilePresentation {
                 switch sourceCheck.state {
                 case "signInRequired": state.secondaryAction = .signIn; state.availabilityText = "Sign in to keep renewal working"; state.needsAttention = true
                 case "networkUnavailable": state.availabilityText = "Waiting for internet to renew"; state.needsAttention = true
-                case "accessDenied": state.availabilityText = "AWS denied renewal · Details"; state.needsAttention = true
-                case "checkFailed": state.availabilityText = "Renewal needs attention · Details"; state.needsAttention = true
+                case "accessDenied": state.availabilityText = "AWS denied renewal"; state.needsAttention = true
+                case "checkFailed": state.availabilityText = "Renewal needs attention"; state.needsAttention = true
                 default: break
                 }
             } else if sourceCheck.state == "networkUnavailable" {
@@ -207,8 +207,8 @@ struct AWSProfilePresentation {
             state.primaryAction = isSource ? .refreshing : .shareAccess
             state.availabilityText = isSource ? "" : "Checking access…"
         case "networkUnavailable": state.availabilityText = "Waiting for internet"; state.needsAttention = true
-        case "accessDenied": state.availabilityText = "AWS access denied · Details"; state.needsAttention = true
-        case "checkFailed": state.availabilityText = "Couldn’t check access · Details"; state.needsAttention = true
+        case "accessDenied": state.availabilityText = "AWS access denied"; state.needsAttention = true
+        case "checkFailed": state.availabilityText = "Couldn’t check access"; state.needsAttention = true
         default: break
         }
         if sourceCheck.state == "networkUnavailable" { state.primaryAction = .networkUnavailable }
@@ -296,86 +296,168 @@ struct AWSProfilePresentation {
     }
 }
 
-// One browser sign-in belongs to an SSO session and renews every profile that
-// uses it. AWS does not publish when a session ends, so the end time is an
-// estimate: the recorded sign-in time plus the expected session length.
-enum AWSSessionAction: Equatable {
-    case signIn, extend, signInAgain, cancel
+// The unit a user signs in to: one SSO session that covers several profiles,
+// or one console-login profile. The service publishes these as `signIns`. An
+// SSO end time is an estimate (the recorded sign-in time plus the expected
+// session length) because AWS does not publish when a session ends.
+enum AWSSignInAction: Equatable {
+    case signIn, reauthenticate, cancel
     var title: String {
         switch self {
         case .signIn: return "Sign In"
-        case .extend: return "Extend…"
-        case .signInAgain: return "Sign In Again…"
+        case .reauthenticate: return "Reauthenticate"
         case .cancel: return "Cancel"
         }
     }
 }
 
-struct AWSSessionSummary: Equatable {
+struct AWSSignInSummary: Equatable {
     var status: String
     var detail: String
     var needsAttention: Bool
-    var action: AWSSessionAction?
+    var action: AWSSignInAction
 }
 
-struct AWSSessionPresentation {
+struct AWSSignInPresentation {
     static let defaultDuration: Double = 8 * 3600
     static let lengthChoices: [Double] = [3600, 4 * 3600, 8 * 3600, 12 * 3600, 24 * 3600, 7 * 86400, 30 * 86400, 90 * 86400]
+    static let endingSoon: Double = 30 * 60
 
     var id: String
+    var kind: String
     var name: String
+    var detail: String
     var startURL: String
+    var region: String
     var profileIDs: [String]
     var state: String
     var signedInAt: Double?
     var expectedEnd: Double?
+    var endIsEstimate: Bool
+    var endedAt: Double?
     var duration: Double
     var durationSource: String
-    var endedAt: Double?
     var canRestart: Bool
+    var canConfigure: Bool
+    var editable: Bool
+    // The service's own payload for aws.signIn.start. Empty when it sent none
+    // that can be used, in which case the sign-in cannot be started from here.
+    var start: [String: String]
 
-    var title: String { name.isEmpty ? (URL(string: startURL)?.host ?? "AWS sign-in") : name }
-    var portal: String { URL(string: startURL)?.host ?? startURL }
+    var isSSO: Bool { kind == "sso" }
+    var portal: String { URL(string: startURL)?.host ?? (isSSO ? detail : "") }
+    var title: String {
+        if !name.isEmpty { return name }
+        return portal.isEmpty ? "AWS sign-in" : portal
+    }
 
-    static func sessions(catalog: [String: Any]) -> [Self] {
-        (catalog["ssoSessions"] as? [[String: Any]] ?? []).compactMap { value in
-            guard let id = value["id"] as? String, !id.isEmpty else { return nil }
+    /// Nil when the execution Mac does not publish sign-ins (an older
+    /// TerminalDB). Callers then keep the flat list, one sign-in per row.
+    static func signIns(catalog: [String: Any]) -> [Self]? {
+        guard let values = catalog["signIns"] as? [[String: Any]] else { return nil }
+        return values.compactMap { value -> Self? in
+            guard let id = value["id"] as? String, !id.isEmpty, id.utf8.count <= 256 else { return nil }
+            let kind = value["kind"] as? String ?? "sso"
+            guard kind == "sso" || kind == "console" else { return nil }
             func time(_ key: String) -> Double? { (value[key] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil } }
             let duration = (value["duration"] as? Double).flatMap { $0.isFinite && $0 >= 900 ? $0 : nil } ?? defaultDuration
             let state = value["state"] as? String ?? "unknown"
-            return Self(id: id, name: value["name"] as? String ?? "", startURL: value["startURL"] as? String ?? "",
-                        profileIDs: value["profileIds"] as? [String] ?? [],
+            let profileIDs = value["profileIds"] as? [String] ?? []
+            let name = value["name"] as? String ?? ""
+            let sent = value["start"] as? [String: Any] ?? [:]
+            var start: [String: String] = [:]
+            if let profile = sent["profileId"] as? String, !profile.isEmpty { start = ["profileId": profile] }
+            else if let session = sent["ssoSession"] as? String, !session.isEmpty { start = ["ssoSession": session] }
+            else if let first = profileIDs.first { start = ["profileId": first] }
+            else if kind == "sso", !name.isEmpty { start = ["ssoSession": name] }
+            return Self(id: id, kind: kind, name: name, detail: value["detail"] as? String ?? "",
+                        startURL: value["startURL"] as? String ?? "", region: value["region"] as? String ?? "",
+                        profileIDs: profileIDs,
                         state: ["signingIn", "signedOut", "signedIn", "unknown"].contains(state) ? state : "unknown",
-                        signedInAt: time("signedInAt"), expectedEnd: time("expectedEnd") ?? time("signedInAt").map { $0 + duration },
+                        signedInAt: time("signedInAt"), expectedEnd: time("expectedEnd"),
+                        endIsEstimate: value["endIsEstimate"] as? Bool ?? (kind == "sso"), endedAt: time("endedAt"),
                         duration: duration, durationSource: value["durationSource"] as? String ?? "default",
-                        endedAt: time("endedAt"), canRestart: value["canRestart"] as? Bool == true)
-        }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+                        canRestart: value["canRestart"] as? Bool == true, canConfigure: value["canConfigure"] as? Bool == true,
+                        editable: value["editable"] as? Bool == true, start: start)
+        }.sorted { a, b in
+            let order = a.title.caseInsensitiveCompare(b.title)
+            return order == .orderedSame ? a.id < b.id : order == .orderedAscending
+        }
     }
 
-    func summary(profileCount: Int, now: Date = Date()) -> AWSSessionSummary {
-        let count = profileCount == 1 ? "1 profile" : "\(profileCount) profiles"
+    /// Seconds until the known or estimated end. Nil when no end is known.
+    func remaining(now: Date = Date()) -> Double? { expectedEnd.map { $0 - now.timeIntervalSince1970 } }
+
+    /// True when the primary action is a plain sign-in: signed out, unknown,
+    /// or a signed-in session whose end has passed.
+    func needsSignIn(now: Date = Date()) -> Bool {
+        switch state {
+        case "signingIn": return false
+        case "signedIn": return remaining(now: now).map { $0 <= 0 } ?? false
+        default: return true
+        }
+    }
+
+    static func profileCount(_ count: Int) -> String { count == 1 ? "1 profile" : "\(count) profiles" }
+
+    /// `identity` describes a console-login profile (account and principal).
+    /// Pass `countInDetail: false` when the profile count is shown beside the
+    /// summary, as the panel's disclosure does.
+    func summary(profileCount: Int, now: Date = Date(), identity: String = "", countInDetail: Bool = true) -> AWSSignInSummary {
+        let count = Self.profileCount(profileCount)
+        let renew = !isSSO ? "Sign in to use this profile." : profileCount == 0 ? "Sign in, then add profiles." : "Sign in to renew " + count + "."
+        let covers = isSSO ? (profileCount == 0 ? "No profiles yet" : countInDetail ? count : "") : identity
+        func joined(_ parts: [String]) -> String { parts.filter { !$0.isEmpty }.joined(separator: " · ") }
         switch state {
         case "signingIn":
             return .init(status: "Signing in…", detail: "Finish signing in in your browser.", needsAttention: false, action: .cancel)
         case "signedOut":
             let ended = endedAt.map { "Ended " + Self.moment($0, now: now) + ". " } ?? ""
-            return .init(status: "Signed out", detail: ended + "Sign in to renew " + count + ".", needsAttention: true, action: .signIn)
+            return .init(status: "Signed out", detail: ended + renew, needsAttention: true, action: .signIn)
         case "signedIn":
-            let again: AWSSessionAction = canRestart ? .extend : .signInAgain
-            guard let end = expectedEnd else {
-                return .init(status: "Signed in", detail: "Renews " + count + ". End time is shown after your next sign-in.", needsAttention: false, action: again)
+            guard let end = expectedEnd, let left = remaining(now: now) else {
+                return .init(status: "Signed in", detail: joined([covers, "End time appears after your next sign-in"]), needsAttention: false, action: .reauthenticate)
             }
-            let remaining = end - now.timeIntervalSince1970
-            if remaining <= 0 {
-                return .init(status: "Session may have ended", detail: "Expected to end " + Self.moment(end, now: now) + ". Sign in to keep " + count + " renewing.",
-                             needsAttention: true, action: .signIn)
+            let about = endIsEstimate ? "about " : ""
+            if left <= 0 {
+                let keep = !isSSO ? renew : profileCount == 0 ? "Sign in again to continue." : "Sign in to keep " + count + " renewing."
+                return endIsEstimate
+                    ? .init(status: "Session may have ended", detail: "Expected to end " + about + Self.moment(end, now: now) + ". " + keep, needsAttention: true, action: .signIn)
+                    : .init(status: "Session ended", detail: "Ended " + Self.moment(end, now: now) + ". " + renew, needsAttention: true, action: .signIn)
             }
-            return .init(status: "Signed in until " + Self.moment(end, now: now),
-                         detail: Self.remaining(remaining) + " left · renews " + count,
-                         needsAttention: remaining < 30 * 60, action: again)
+            return .init(status: "Signed in · " + Self.remaining(left) + " left",
+                         detail: joined(["Until " + about + Self.moment(end, now: now), covers]),
+                         needsAttention: left < Self.endingSoon, action: .reauthenticate)
         default:
-            return .init(status: "Sign-in status unknown", detail: "Sign in to renew " + count + ".", needsAttention: true, action: .signIn)
+            return .init(status: "Sign-in status unknown", detail: renew, needsAttention: true, action: .signIn)
         }
+    }
+
+    // A custom session length: what the service accepts, and how it is typed.
+    static let shortestDuration: Double = 15 * 60
+    static let longestDuration: Double = 90 * 86400
+    static let lengthUnits: [(title: String, seconds: Double)] = [("minutes", 60), ("hours", 3600), ("days", 86400)]
+
+    var hasPresetDuration: Bool { Self.lengthChoices.contains { abs($0 - duration) < 1 } }
+
+    /// The number and unit that show a length most simply (600 minutes is 10 hours).
+    static func lengthEntry(_ seconds: Double) -> (text: String, unit: Int) {
+        let whole = seconds.rounded()
+        for unit in [2, 1] where whole >= lengthUnits[unit].seconds && whole.truncatingRemainder(dividingBy: lengthUnits[unit].seconds) == 0 {
+            return (String(Int(whole / lengthUnits[unit].seconds)), unit)
+        }
+        return (String(max(1, Int((whole / 60).rounded()))), 0)
+    }
+
+    /// Seconds for a typed length, or the sentence that says what to fix.
+    static func customDuration(_ text: String, unit: Int) -> (seconds: Double?, error: String?) {
+        let typed = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        guard lengthUnits.indices.contains(unit), !typed.isEmpty, typed.allSatisfy({ $0.isASCII && ($0.isNumber || $0 == ".") }),
+              let number = Double(typed), number.isFinite, number > 0 else { return (nil, "Enter a number, such as 10.") }
+        let seconds = (number * lengthUnits[unit].seconds).rounded()
+        if seconds < shortestDuration { return (nil, "Enter at least 15 minutes.") }
+        if seconds > longestDuration { return (nil, "Enter at most 90 days.") }
+        return (seconds, nil)
     }
 
     var lengthDescription: String {
@@ -414,5 +496,32 @@ struct AWSSessionPresentation {
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return "yesterday " + clock }
         let formatter = DateFormatter(); formatter.setLocalizedDateFormatFromTemplate("MMM d")
         return formatter.string(from: date) + ", " + clock
+    }
+}
+
+// The name earlier code used for the same helpers.
+typealias AWSSessionPresentation = AWSSignInPresentation
+
+// Which SSO sign-ins show their profiles. Collapsed is the default, so only
+// expanded ids are stored. Tests inject the in-memory store.
+struct AWSSignInDisclosureStore {
+    var isExpanded: (String) -> Bool
+    var setExpanded: (String, Bool) -> Void
+
+    static func defaults(_ defaults: UserDefaults = .standard, key: String = "TDBAWSExpandedSignIns") -> Self {
+        func stored() -> [String] { defaults.stringArray(forKey: key) ?? [] }
+        return Self(isExpanded: { stored().contains($0) }, setExpanded: { id, expanded in
+            var ids = stored().filter { $0 != id }
+            if expanded { ids.append(id) }
+            defaults.set(Array(ids.suffix(256)), forKey: key)
+        })
+    }
+
+    static func memory() -> Self {
+        final class Box { var ids = Set<String>() }
+        let box = Box()
+        return Self(isExpanded: { box.ids.contains($0) }, setExpanded: { id, expanded in
+            if expanded { box.ids.insert(id) } else { box.ids.remove(id) }
+        })
     }
 }

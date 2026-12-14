@@ -48,7 +48,7 @@ enum AWSProfilePresentationTests {
             try check(local.availabilityText == "Not checked" && !local.needsAttention)
         }
         let verified = state(row(local: true, installed: false, available: false, checkState: "ready", checkedExpiry: future))
-        try check(verified.primaryAction == .shareAccess && verified.availabilityText == "Ready · Not shared")
+        try check(verified.primaryAction == .shareAccess && verified.availabilityText == "Ready" && AWSProfileRowAction.shareAccess.title == "Share with Approved Macs")
         let staleVerified = state(row(local: true, installed: false, available: false, checkState: "ready", checkedExpiry: now.timeIntervalSince1970 - 1))
         try check(staleVerified.availabilityText == "Not checked")
         let noExpiry = state(row(local: true, installed: false, available: false, checkState: "ready"))
@@ -134,6 +134,125 @@ enum AWSProfilePresentationTests {
 
         try check(AWSSourceCheck(["state": "arbitrary"]).state == "notChecked")
         try check(AWSSourceCheck(["state": "accessDenied"]).guidance != AWSSourceCheck(["state": "networkUnavailable"]).guidance)
+        // No status or guidance points at controls that no longer exist.
+        for failure in ["accessDenied", "checkFailed", "networkUnavailable", "signInRequired"] {
+            for source in [false, true] {
+                for usable in [false, true] {
+                    let text = state(row(local: true, installed: false, available: usable, checkState: failure, checkedExpiry: usable ? future : nil), source: source).availabilityText
+                    try check(!text.contains("Details") && !text.contains("Check Access"))
+                }
+            }
+            try check(!AWSSourceCheck(["state": failure]).guidance.contains("Check Access"))
+        }
+
+        // Sign-ins: the unit a user signs in to.
+        let time = now.timeIntervalSince1970
+        func signIn(_ state: String, kind: String = "sso", end: Double? = nil, estimate: Bool? = nil, ended: Double? = nil,
+                    profiles: [String] = ["a", "b", "c"], extra: [String: Any] = [:]) -> AWSSignInPresentation {
+            var value: [String: Any] = ["id": kind == "sso" ? String(repeating: "b", count: 64) : profile.id, "kind": kind,
+                "name": kind == "sso" ? "company-sso" : "admin", "detail": kind == "sso" ? "example.awsapps.com" : "alice",
+                "startURL": kind == "sso" ? "https://example.awsapps.com/start" : "", "region": kind == "sso" ? "us-east-1" : "",
+                "profileIds": profiles, "state": state, "canRestart": kind == "sso", "canConfigure": kind == "sso", "editable": true,
+                "start": ["profileId": profiles.first ?? ""]]
+            if kind == "sso" { value["duration"] = 28800.0; value["durationSource"] = "default" }
+            if let end { value["expectedEnd"] = end; value["signedInAt"] = end - 28800 }
+            if let estimate { value["endIsEstimate"] = estimate }
+            if let ended { value["endedAt"] = ended }
+            for (key, item) in extra { value[key] = item }
+            return AWSSignInPresentation.signIns(catalog: ["signIns": [value]])![0]
+        }
+        try check(AWSSignInPresentation.signIns(catalog: [:]) == nil)
+        try check(AWSSignInPresentation.signIns(catalog: ["ssoSessions": [["id": "legacy", "state": "signedIn"]]]) == nil)
+        try check(AWSSignInPresentation.signIns(catalog: ["signIns": [[String: Any]]()])?.isEmpty == true)
+        try check(AWSSignInPresentation.signIns(catalog: ["signIns": [["kind": "sso"], ["id": "x", "kind": "other"]]])?.isEmpty == true)
+
+        let active = signIn("signedIn", end: time + 3 * 3600 + 12 * 60, estimate: true)
+        let activeSummary = active.summary(profileCount: 6, now: now)
+        try check(activeSummary.status == "Signed in · 3 h 12 min left" && activeSummary.action == .reauthenticate && !activeSummary.needsAttention)
+        try check(activeSummary.detail == "Until about " + AWSSignInPresentation.moment(time + 3 * 3600 + 12 * 60, now: now) + " · 6 profiles")
+        try check(active.summary(profileCount: 1, now: now).detail.hasSuffix(" · 1 profile") && active.summary(profileCount: 0, now: now).detail.hasSuffix(" · No profiles yet"))
+        try check(!active.needsSignIn(now: now) && active.title == "company-sso" && active.portal == "example.awsapps.com" && active.isSSO)
+        try check(AWSSignInAction.signIn.title == "Sign In" && AWSSignInAction.reauthenticate.title == "Reauthenticate" && AWSSignInAction.cancel.title == "Cancel")
+        // The displayed minute turns when the time left does, not on the wall clock.
+        try check(active.summary(profileCount: 6, now: now.addingTimeInterval(1)).status == "Signed in · 3 h 12 min left")
+        try check(active.summary(profileCount: 6, now: now.addingTimeInterval(60)).status == "Signed in · 3 h 11 min left")
+
+        try check(active.summary(profileCount: 6, now: now, countInDetail: false).detail == "Until about " + AWSSignInPresentation.moment(time + 3 * 3600 + 12 * 60, now: now))
+        try check(signIn("signedIn").summary(profileCount: 6, now: now, countInDetail: false).detail == "End time appears after your next sign-in")
+        try check(active.summary(profileCount: 0, now: now, countInDetail: false).detail.hasSuffix(" · No profiles yet"))
+        let soon = signIn("signedIn", end: time + 29 * 60, estimate: true).summary(profileCount: 6, now: now)
+        try check(soon.status == "Signed in · 29 min left" && soon.needsAttention && soon.action == .reauthenticate)
+        try check(!signIn("signedIn", end: time + 30 * 60, estimate: true).summary(profileCount: 6, now: now).needsAttention)
+
+        let passed = signIn("signedIn", end: time - 60, estimate: true)
+        let passedSummary = passed.summary(profileCount: 6, now: now)
+        try check(passed.needsSignIn(now: now) && passedSummary.status == "Session may have ended" && passedSummary.action == .signIn && passedSummary.needsAttention)
+        try check(passedSummary.detail == "Expected to end about " + AWSSignInPresentation.moment(time - 60, now: now) + ". Sign in to keep 6 profiles renewing.")
+        let realEnd = signIn("signedIn", kind: "console", end: time - 60, estimate: false, profiles: [profile.id]).summary(profileCount: 1, now: now)
+        try check(realEnd.status == "Session ended" && realEnd.action == .signIn && realEnd.detail == "Ended " + AWSSignInPresentation.moment(time - 60, now: now) + ". Sign in to use this profile.")
+
+        let noEnd = signIn("signedIn").summary(profileCount: 6, now: now)
+        try check(noEnd.status == "Signed in" && noEnd.action == .reauthenticate && noEnd.detail == "6 profiles · End time appears after your next sign-in")
+
+        let out = signIn("signedOut", ended: time - 600)
+        let outSummary = out.summary(profileCount: 6, now: now)
+        try check(out.needsSignIn(now: now) && outSummary.status == "Signed out" && outSummary.action == .signIn && outSummary.needsAttention)
+        try check(outSummary.detail == "Ended " + AWSSignInPresentation.moment(time - 600, now: now) + ". Sign in to renew 6 profiles.")
+        try check(signIn("signedOut").summary(profileCount: 1, now: now).detail == "Sign in to renew 1 profile.")
+        try check(signIn("signedOut", profiles: []).summary(profileCount: 0, now: now).detail == "Sign in, then add profiles.")
+
+        let unknown = signIn("unknown").summary(profileCount: 6, now: now)
+        try check(unknown.status == "Sign-in status unknown" && unknown.action == .signIn && unknown.detail == "Sign in to renew 6 profiles.")
+        try check(signIn("arbitrary").state == "unknown" && signIn("arbitrary").needsSignIn(now: now))
+        let running = signIn("signingIn")
+        try check(!running.needsSignIn(now: now) && running.summary(profileCount: 6, now: now) == .init(status: "Signing in…", detail: "Finish signing in in your browser.", needsAttention: false, action: .cancel))
+
+        // A console login reports AWS's real end and names its identity.
+        let consoleSignIn = signIn("signedIn", kind: "console", end: time + 11 * 3600, profiles: [profile.id])
+        let consoleSummary = consoleSignIn.summary(profileCount: 1, now: now, identity: "111111111111 · alice")
+        try check(!consoleSignIn.isSSO && !consoleSignIn.endIsEstimate && !consoleSignIn.canConfigure && consoleSignIn.title == "admin")
+        try check(consoleSummary.status == "Signed in · 11 h left" && consoleSummary.detail == "Until " + AWSSignInPresentation.moment(time + 11 * 3600, now: now) + " · 111111111111 · alice")
+        try check(signIn("signedOut", kind: "console", profiles: [profile.id]).summary(profileCount: 1, now: now).detail == "Sign in to use this profile.")
+        try check(active.endIsEstimate && signIn("signedIn", end: time + 60).endIsEstimate)
+
+        // The start payload is the service's own, reduced to the keys it documents.
+        try check(active.start == ["profileId": "a"])
+        try check(signIn("signedOut", profiles: [], extra: ["start": ["ssoSession": "company-sso", "restart": true, "other": 1]]).start == ["ssoSession": "company-sso"])
+        try check(signIn("signedOut", extra: ["start": [String: Any]()]).start == ["profileId": "a"])
+        try check(signIn("signedOut", profiles: [], extra: ["start": "bad"]).start == ["ssoSession": "company-sso"])
+        try check(signIn("signedOut", profiles: [], extra: ["start": [String: Any](), "name": ""]).start.isEmpty)
+        try check(signIn("signedOut", extra: ["name": ""]).title == "example.awsapps.com")
+
+        // Sorted by title without regard to case, then by id.
+        let sorted = AWSSignInPresentation.signIns(catalog: ["signIns": [
+            ["id": "3", "kind": "sso", "name": "beta"], ["id": "2", "kind": "sso", "name": "Alpha"], ["id": "1", "kind": "sso", "name": "alpha"],
+            ["id": "4", "kind": "console", "name": "Zed"]]])!
+        try check(sorted.map(\.id) == ["1", "2", "3", "4"])
+
+        // Session length: presets, a custom entry and its bounds.
+        try check(signIn("signedIn", extra: ["duration": 36000.0, "durationSource": "custom"]).lengthDescription == "10 hours (set by you)")
+        try check(!signIn("signedIn", extra: ["duration": 36000.0]).hasPresetDuration && signIn("signedIn", extra: ["duration": 43200.0]).hasPresetDuration)
+        try check(signIn("signedIn", extra: ["duration": 60.0]).duration == AWSSignInPresentation.defaultDuration)
+        try check(AWSSignInPresentation.customDuration("15", unit: 0).seconds == 900 && AWSSignInPresentation.customDuration("14", unit: 0).error == "Enter at least 15 minutes.")
+        try check(AWSSignInPresentation.customDuration("90", unit: 2).seconds == 7_776_000 && AWSSignInPresentation.customDuration("91", unit: 2).error == "Enter at most 90 days.")
+        try check(AWSSignInPresentation.customDuration(" 1,5 ", unit: 1).seconds == 5400 && AWSSignInPresentation.customDuration("0.25", unit: 1).seconds == 900)
+        for invalid in ["", " ", "ten", "-1", "0", "1e2", "1.2.3", "٣"] {
+            let entry = AWSSignInPresentation.customDuration(invalid, unit: 1)
+            try check(entry.seconds == nil && entry.error == "Enter a number, such as 10.")
+        }
+        try check(AWSSignInPresentation.customDuration("10", unit: 7).seconds == nil)
+        for (seconds, text, unit) in [(900.0, "15", 0), (3600.0, "1", 1), (36000.0, "10", 1), (5400.0, "90", 0), (86400.0, "1", 2), (7_776_000.0, "90", 2)] {
+            let entry = AWSSignInPresentation.lengthEntry(seconds)
+            try check(entry.text == text && entry.unit == unit && AWSSignInPresentation.customDuration(entry.text, unit: entry.unit).seconds == seconds)
+        }
+
+        // Disclosure: collapsed until chosen, remembered per sign-in.
+        let store = AWSSignInDisclosureStore.memory()
+        try check(!store.isExpanded("one"))
+        store.setExpanded("one", true)
+        try check(store.isExpanded("one") && !store.isExpanded("two"))
+        store.setExpanded("one", false)
+        try check(!store.isExpanded("one") && !AWSSignInDisclosureStore.memory().isExpanded("one"))
         return checks
     }
 }
