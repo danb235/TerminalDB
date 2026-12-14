@@ -84,8 +84,17 @@ public final class TDBAWSStatusModel: NSObject {
         } else if rows.isEmpty {
             title = "AWS · Set up"; detail = "No AWS profiles are configured on this workstation."; state = "empty"
         } else {
-            title = checking > 0 ? "AWS · Checking" : "AWS · Not checked"
-            detail = checking > 0 ? "AWS access checks are in progress." : "Open AWS to check the profiles configured on this workstation."
+            // Nothing to check until someone signs in. A Mac that has never
+            // signed in is not a problem to call out, only a next step.
+            let signIns = catalog["signIns"] as? [[String: Any]] ?? []
+            let signedOut = !signIns.isEmpty && !signIns.contains { ["signedIn", "signingIn"].contains($0["state"] as? String ?? "") }
+            if checking > 0 {
+                title = "AWS · Checking"; detail = "AWS access checks are in progress."
+            } else if signedOut {
+                title = "AWS · Sign in"; detail = "Not signed in to AWS on this workstation. Click to sign in."
+            } else {
+                title = "AWS · Not checked"; detail = "AWS access on this workstation has not been checked yet. Checks run automatically after sign-in."
+            }
             state = "unknown"
         }
         return ["title": title, "detail": detail, "state": state,

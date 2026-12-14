@@ -78,6 +78,37 @@ enum AWSStatusTests {
         try check(TDBAWSStatusModel.summary(empty, now: now)["configuredCount"] as? Int == 0)
         try check(TDBAWSStatusModel.summary(empty, now: now)["state"] as? String == "empty")
 
+        // Profiles configured and nobody signed in: the next step is to
+        // sign in, and it is not a problem to call out.
+        var idle: [String: Any] = ["profiles": try [object(native)], "configuredProfileIDs": [native.id], "sources": [], "accounts": [], "installed": []]
+        func signInEntry(_ state: String) -> [String: Any] { ["id": String(repeating: "c", count: 64), "kind": "sso", "name": "shared-session", "state": state, "profileIds": [native.id]] }
+        idle["signIns"] = [signInEntry("signedOut")]
+        let signedOutSummary = TDBAWSStatusModel.summary(idle, now: now)
+        try check(signedOutSummary["title"] as? String == "AWS · Sign in" && signedOutSummary["detail"] as? String == "Not signed in to AWS on this workstation. Click to sign in.")
+        try check(signedOutSummary["state"] as? String == "unknown" && signedOutSummary["attentionCount"] as? Int == 0 && signedOutSummary["readyCount"] as? Int == 0 && signedOutSummary["configuredCount"] as? Int == 1)
+        idle["signIns"] = [signInEntry("signedOut"), signInEntry("unknown")]
+        try check(TDBAWSStatusModel.summary(idle, now: now)["title"] as? String == "AWS · Sign in")
+        // Someone signed in or signing in: the automatic checks follow.
+        for state in ["signedIn", "signingIn"] {
+            idle["signIns"] = [signInEntry("signedOut"), signInEntry(state)]
+            let waiting = TDBAWSStatusModel.summary(idle, now: now)
+            try check(waiting["title"] as? String == "AWS · Not checked" && waiting["state"] as? String == "unknown")
+            try check(waiting["detail"] as? String == "AWS access on this workstation has not been checked yet. Checks run automatically after sign-in.")
+        }
+        // A check in progress says so, whoever is signed in.
+        idle["signIns"] = [signInEntry("signedOut")]
+        idle["sourceChecks"] = [native.id: ["state": "checking", "checkedAt": now.timeIntervalSince1970]]
+        let checkingSummary = TDBAWSStatusModel.summary(idle, now: now)
+        try check(checkingSummary["title"] as? String == "AWS · Checking" && checkingSummary["detail"] as? String == "AWS access checks are in progress." && checkingSummary["state"] as? String == "unknown")
+        // A session that ended still needs attention, as before.
+        idle["sourceChecks"] = [native.id: ["state": "signInRequired", "checkedAt": now.timeIntervalSince1970]]
+        try check(TDBAWSStatusModel.summary(idle, now: now)["title"] as? String == "AWS · Sign-in needed" && TDBAWSStatusModel.summary(idle, now: now)["state"] as? String == "attention")
+        // A catalog from before sign-ins were listed keeps its wording.
+        idle["sourceChecks"] = nil; idle["signIns"] = nil
+        try check(TDBAWSStatusModel.summary(idle, now: now)["title"] as? String == "AWS · Not checked")
+        idle["signIns"] = [[String: Any]]()
+        try check(TDBAWSStatusModel.summary(idle, now: now)["title"] as? String == "AWS · Not checked")
+
         let cache = SharedAWSStatusCache()
         try check(cache.envelope(now: now)["state"] as? String == "loading")
         try check(cache.replace(catalog, ticket: cache.ticket(), now: now))

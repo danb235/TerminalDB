@@ -133,7 +133,11 @@ and are shown with "about".
   enter any length from 15 minutes to 90 days as a number of minutes, hours
   or days. Match the length your AWS administrator set.
 - With **Automatic**, TerminalDB corrects the estimate from what it observes.
-  If AWS ends a session earlier than expected, TerminalDB shortens the length.
+  If AWS ends a session earlier than expected, TerminalDB shortens the length
+  to what it observed, in 15 minute steps. An end within 15 minutes of
+  signing in is a revocation or a failure, not a session length, and teaches
+  nothing. An end at under half the current estimate is treated as a one-off
+  unless the next session ends that early too.
   If a session demonstrably outlives the estimate (AWS still renews its
   access after the estimated end), TerminalDB lengthens it in 15 minute
   steps. The menu marks a corrected length as measured.
@@ -316,9 +320,11 @@ expires them.
   **Add…**, **Reauthenticate**, **Session Length**, edit or delete. Manage
   sign-ins and profiles on that Mac itself. See
   [Remote tabs](#remote-tabs).
-- **When the configuration is not safely writable.** If `~/.aws/config` is a
-  symbolic link, its folder is read-only or not a regular folder, or the file
-  cannot be read safely, **Add…** and the edit and delete items are disabled.
+- **When the configuration is not safely writable.** If the folder of
+  `~/.aws/config` is read-only or not a regular folder, if the file is a link
+  into a folder that is read-only or that other users can change, or if it is
+  a link to a file that does not exist, **Add…** and the edit and delete items
+  are disabled.
   Their tooltip gives the reason. Signing in, session length and sharing keep
   working.
 - **When a sign-in is defined in a way TerminalDB does not change.** Its menu
@@ -434,7 +440,13 @@ locally for it. Newer `aws login` device-bound material never syncs.
 Profile detection supports named and legacy SSO plus AWS browser-login profiles.
 Static keys, assume-role chains, arbitrary external credential processes, and web
 identity profiles are not exported. Standard, user-owned `~/.aws/config` files
-are supported; symlinked or unsafe configurations require manual review.
+are supported. A `~/.aws/config` that is a symbolic link, as dotfile managers
+make, is read as the file it leads to, the way AWS CLI reads it. That file must
+be your own regular file, not writable by anyone else and without a second hard
+link. It is opened by its resolved path and checked after opening. Edits
+replace that file atomically in its own folder, so the link stays a link, and
+only when that folder is yours alone and writable. A `~/.aws` folder that is
+itself a link, and other unsafe configurations, require manual review.
 
 Adding, editing and deleting sign-ins and profiles happens only on the Mac
 that owns `~/.aws/config`; a paired Mac cannot request it. Each edit takes the
@@ -469,6 +481,10 @@ CLI's token. The sheet asks for a browser sign-in only when AWS refuses the
 refresh, or when the cache holds no usable refresh token or client
 registration.
 
+A sign-in whose cached token has expired and cannot be renewed (no refresh
+token, or an expired client registration) is shown as signed out as soon as
+that is true, from the cache file alone and without asking AWS.
+
 After a sign-in completes, and about hourly while it stays signed in,
 TerminalDB checks each of its configured profiles (after 5 minutes when a
 check could not reach AWS or could not finish). These checks never share a profile or change the configuration,
@@ -492,4 +508,5 @@ References: [portal ListAccounts](https://docs.aws.amazon.com/singlesignon/lates
 [OIDC CreateToken](https://docs.aws.amazon.com/singlesignon/latest/OIDCAPIReference/API_CreateToken.html),
 [AWS CLI token refresh](https://github.com/aws/aws-cli/blob/v2/awscli/botocore/tokens.py),
 [AWS CLI configuration parsing](https://github.com/aws/aws-cli/blob/v2/awscli/botocore/configloader.py),
+[AWS CLI configuration writing](https://github.com/aws/aws-cli/blob/v2/awscli/customizations/configure/writer.py),
 and [AWS session semantics](https://docs.aws.amazon.com/singlesignon/latest/userguide/authconcept.html).
