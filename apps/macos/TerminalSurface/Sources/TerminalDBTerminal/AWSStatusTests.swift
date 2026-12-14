@@ -124,7 +124,13 @@ enum AWSStatusTests {
             // A field of the wrong type is dropped rather than passed through.
             "endedAt": "tdb-test-must-not-enter-status", "canRestartReason": "tdb-test-must-not-enter-status"]
         var full = catalog
-        full["signIns"] = [signIn, console]
+        // A console sign-in still in the browser has no profile and nothing to start.
+        let pendingID = String(repeating: "b", count: 64)
+        let pendingEntry: [String: Any] = [
+            "id": pendingID, "kind": "console", "name": "new-console", "detail": "", "startURL": "", "region": "",
+            "profileIds": [String](), "state": "signingIn", "endIsEstimate": true, "duration": 43_200.0, "durationSource": "default",
+            "canRestart": false, "canConfigure": false, "editable": false, "start": [String: Any]()]
+        full["signIns"] = [signIn, pendingEntry, console]
         full["ssoSessions"] = [["id": sessionID, "name": "shared-session", "startURL": "https://example.awsapps.com/start",
                                 "profileIds": [native.id], "state": "signedIn", "signedInAt": now.timeIntervalSince1970 - 600,
                                 "expectedEnd": now.timeIntervalSince1970 + 3000, "duration": 3600.0, "durationSource": "learned",
@@ -141,7 +147,9 @@ enum AWSStatusTests {
         let serialized = String(decoding: try JSONSerialization.data(withJSONObject: fullEnvelope), as: UTF8.self)
         try check(!serialized.contains("tdb-test-must-not-enter-status") && serialized.contains("shared-session"))
         let cachedSignIns = cached["signIns"] as? [[String: Any]] ?? []
-        try check(cachedSignIns.count == 2)
+        try check(cachedSignIns.count == 3)
+        try check(NSDictionary(dictionary: cachedSignIns[1]).isEqual(to: pendingEntry))
+        try check((cachedSignIns[1]["start"] as? [String: Any])?.isEmpty == true && (cachedSignIns[1]["profileIds"] as? [String])?.isEmpty == true && cachedSignIns[1]["editable"] as? Bool == false)
         var expected = signIn
         expected["start"] = ["ssoSession": "shared-session"]; expected.removeValue(forKey: "accessToken"); expected.removeValue(forKey: "refreshToken")
         try check(NSDictionary(dictionary: cachedSignIns.first ?? [:]).isEqual(to: expected))

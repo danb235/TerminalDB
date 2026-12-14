@@ -87,7 +87,10 @@ The session header shows one of these states:
 AWS does not tell clients when a session ends. TerminalDB times the session
 from your last sign-in using the expected session length. By default this is
 AWS's standard 8 hours. If a session ends earlier than expected, TerminalDB
-shortens the length automatically and marks it as measured. You can also set
+shortens the length automatically and marks it as measured. If AWS CLI could
+still renew the session's token after the estimated end, the session has
+outlived the estimate, and TerminalDB lengthens it in 15 minute steps. A length
+you set yourself is never changed. You can set
 it yourself with **Session Length** in the session's actions menu, from 1 hour
 to 90 days, or choose **Automatic**. Match the length your AWS administrator
 configured.
@@ -189,8 +192,8 @@ environment credentials and tool-specific provider precedence still apply.
 There is no shell wrapper, global credential environment, static-key sync,
 or copying of the entire `.aws` directory.
 
-AWS SSO refresh tokens and console-login device keys stay local to the AWS CLI
-that owns them. Only selected SSO/console-login profiles are exported. Profile
+AWS SSO refresh tokens and console-login device keys never leave the Mac that
+holds them, and they are never synced, logged or shown. Only selected SSO/console-login profiles are exported. Profile
 names alone are not identity: provider, account and role/principal bind the
 shared record. Imported metadata cannot install arbitrary commands, endpoints,
 plugins or executable paths; executable paths are chosen locally.
@@ -225,11 +228,30 @@ asks the access portal directly (ListAccounts and ListAccountRoles) over HTTPS.
 The host is derived from the sign-in's validated Region, redirects are refused,
 and the pages, entries, response sizes and total time are bounded. The cached
 access token is read for that request only. It is not logged, returned to a
-window, or passed in process arguments.
+window, or passed in process arguments. When AWS throttles or fails the roles
+of one account, the accounts and roles that did load are still offered, and
+that account is marked as incomplete. Retries are few, wait longer each time,
+and follow the wait AWS asks for, within a bound.
+
+When that cached access token has expired, TerminalDB renews it the way AWS CLI
+does: one CreateToken request with the refresh grant to the IAM Identity
+Center OIDC endpoint of the sign-in's validated Region, using the refresh
+token and client registration AWS CLI cached. The renewed token is written
+back to the same cache file, privately and atomically, with everything else in
+it kept, and not at all if AWS CLI changed the file in the meantime. Only when
+AWS refuses the refresh is a browser sign-in asked for.
 
 After a sign-in completes, and hourly while it stays signed in, TerminalDB
-checks each of its configured profiles. These checks never share a profile or
-change the configuration, and a signed-out sign-in is never checked.
+checks each of its configured profiles (after 5 minutes when a check could not
+reach AWS). These checks never share a profile or change the configuration,
+and a signed-out sign-in is never checked. They always leave room for a
+sign-in you start, which takes the place of a running automatic check if it
+has to.
+
+`[default]` and `[profile default]` name the same profile. As AWS CLI does,
+TerminalDB uses the one written later in the file, edits or deletes exactly
+that section, and leaves the other alone. Settings indented alike are read and
+edited in place with their indentation.
 
 References: [portal ListAccounts](https://docs.aws.amazon.com/singlesignon/latest/PortalAPIReference/API_ListAccounts.html),
 [portal ListAccountRoles](https://docs.aws.amazon.com/singlesignon/latest/PortalAPIReference/API_ListAccountRoles.html),
@@ -239,4 +261,7 @@ References: [portal ListAccounts](https://docs.aws.amazon.com/singlesignon/lates
 [external process credentials](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sourcing-external.html),
 [credential export](https://docs.aws.amazon.com/cli/latest/reference/configure/export-credentials.html),
 [IAM Identity Center token scope](https://docs.aws.amazon.com/singlesignon/latest/OIDCAPIReference/Welcome.html),
+[OIDC CreateToken](https://docs.aws.amazon.com/singlesignon/latest/OIDCAPIReference/API_CreateToken.html),
+[AWS CLI token refresh](https://github.com/aws/aws-cli/blob/v2/awscli/botocore/tokens.py),
+[AWS CLI configuration parsing](https://github.com/aws/aws-cli/blob/v2/awscli/botocore/configloader.py),
 and [AWS session semantics](https://docs.aws.amazon.com/singlesignon/latest/userguide/authconcept.html).

@@ -680,6 +680,117 @@ enum AWSProfileConfigurationTests {
         try check(try String(contentsOf: sessionBacking, encoding: .utf8) == "[sso-session work-session]\nsso_start_url = https://example.awsapps.com/start\nsso_region = us-east-1\nsso_registration_scopes = sso:account:access\n")
         try check(rejected { _ = try managed.prepareSessionBackingConfig(legacySession) })
 
+        // [default] and [profile default] are the same profile to AWS CLI,
+        // which uses the one written later. Edits and deletes address exactly
+        // that section and never the other spelling.
+        let plainDefault = "[default]\nregion = us-west-2\noutput = json\n\n"
+        let ssoDefault = "[profile default]\nsso_session = work-session\nsso_account_id = 123456789012\nsso_role_name = Developer\nregion = us-east-1\n\n"
+        let sessionSection = "[sso-session work-session]\nsso_start_url = https://example.awsapps.com/start\nsso_region = us-east-1\n"
+        try write(plainDefault + ssoDefault + sessionSection)
+        let bothDefaults = try managed.discover().filter { $0.name == "default" }
+        try check(bothDefaults.count == 1 && bothDefaults[0].kind == "sso" && bothDefaults[0].region == "us-east-1" && bothDefaults[0].id == workspace.id)
+        try check(try managed.configuredProfiles().filter { $0.name == "default" }.count == 1 && managed.configuredNames() == ["default"])
+        _ = try managed.updateProfile(name: "default", expectedID: workspace.id, region: "eu-west-1")
+        try check(try text() == plainDefault + ssoDefault.replacingOccurrences(of: "region = us-east-1", with: "region = eu-west-1") + sessionSection)
+        try managed.updateSSOSession(named: "work-session", to: AWSSSOSessionReference(name: "renamed-session", startURL: work.startURL, region: work.region))
+        try check(try text().hasPrefix(plainDefault + "[profile default]\nsso_session = renamed-session\n"))
+        try managed.updateSSOSession(named: "renamed-session", to: work)
+        try managed.remove(profiles: ["default"])
+        try check(try text() == plainDefault + sessionSection)
+        // What is left is now the default profile, and it was not touched.
+        try check(try managed.configuredNames() == ["default"] && managed.discover().isEmpty)
+        // The other order: [default] written later is the one in use.
+        let lateDefault = "[default]\nsso_session = work-session\nsso_account_id = 123456789012\nsso_role_name = Developer\n\n"
+        let earlyProfile = "[profile default]\nregion = ap-south-1\ncli_pager =\n\n"
+        try write(earlyProfile + lateDefault + sessionSection)
+        try check(try managed.discover().map(\.id) == [workspace.id] && managed.discover()[0].region.isEmpty)
+        _ = try managed.updateProfile(name: "default", expectedID: workspace.id, region: "eu-west-1")
+        try check(try text() == earlyProfile + lateDefault.replacingOccurrences(of: "sso_role_name = Developer\n", with: "sso_role_name = Developer\nregion = eu-west-1\n") + sessionSection)
+        try managed.remove(profiles: ["default"])
+        try check(try text() == earlyProfile + sessionSection)
+        // Only [profile default]: it is edited, renamed and deleted in place.
+        try write(ssoDefault + sessionSection)
+        try check(try managed.discover().map(\.name) == ["default"])
+        _ = try managed.updateProfile(name: "default", expectedID: workspace.id, region: "eu-west-1")
+        try check(try text() == ssoDefault.replacingOccurrences(of: "region = us-east-1", with: "region = eu-west-1") + sessionSection)
+        _ = try managed.updateProfile(name: "default", expectedID: workspace.id, newName: "was default")
+        try check(try text().hasPrefix("[profile was default]\nsso_session = work-session\n"))
+        _ = try managed.updateProfile(name: "was default", expectedID: workspace.id, newName: "default")
+        try check(try text().hasPrefix("[default]\nsso_session = work-session\n"))
+        try write(ssoDefault + sessionSection)
+        try check(message { _ = try managed.addSSOProfiles([AWSNewSSOProfile(name: "default", accountID: "111111111111", roleName: "Admin", region: "")], session: work) }.contains("already exists"))
+        try managed.remove(profiles: ["default"])
+        try check(try text() == sessionSection)
+
+        // AWS CLI accepts settings that are indented alike. They are read,
+        // edited in place with their indentation, and never mistaken for the
+        // deeper-indented children of a setting such as "s3 =".
+        let indented = "[profile indented]\n  sso_session = work-session\n  sso_account_id = 123456789012\n  sso_role_name = Developer\n  region = us-east-1\n  s3 =\n    addressing_style = path\n    region = nested-value-stays\n\n"
+        try write(indented + sessionSection)
+        let indentedProfile = try managed.discover().first { $0.name == "indented" }
+        try check(indentedProfile?.id == workspace.id && indentedProfile?.region == "us-east-1")
+        _ = try managed.updateProfile(name: "indented", expectedID: workspace.id, region: "eu-west-1")
+        try check(try text() == indented.replacingOccurrences(of: "  region = us-east-1", with: "  region = eu-west-1") + sessionSection)
+        _ = try managed.updateProfile(name: "indented", expectedID: workspace.id, newName: "still indented", region: "")
+        try check(try text() == indented.replacingOccurrences(of: "[profile indented]", with: "[profile still indented]").replacingOccurrences(of: "  region = us-east-1\n", with: "") + sessionSection)
+        // A setting added to it takes the same indentation, after the block.
+        _ = try managed.updateProfile(name: "still indented", expectedID: workspace.id, region: "ap-south-1")
+        try check(try text().contains("  s3 =\n    addressing_style = path\n    region = nested-value-stays\n  region = ap-south-1\n\n[sso-session work-session]"))
+        try check(try managed.discover().first { $0.name == "still indented" }?.region == "ap-south-1")
+        let repointedIndented = try managed.updateProfile(name: "still indented", expectedID: workspace.id, accountID: "999999999999")
+        try check(repointedIndented.accountID == "999999999999" && (try text()).contains("  sso_account_id = 999999999999\n  sso_role_name = Developer\n"))
+        // An indented legacy profile converts completely, never halfway.
+        let indentedLegacy = "[profile tabbed]\n\tsso_start_url = https://legacy.awsapps.com/start\n\tsso_region = us-east-1\n\tsso_account_id = 123456789012\n\tsso_role_name = Legacy\n\toutput = json\n"
+        try write(indentedLegacy)
+        try check(try managed.discover().map(\.id) == [legacy.id])
+        try check(try managed.convertLegacySSO(startURL: legacySession.startURL, region: legacySession.region, to: converted) == ["tabbed"])
+        try check(try text() == "[profile tabbed]\n\tsso_account_id = 123456789012\n\tsso_role_name = Legacy\n\toutput = json\n\tsso_session = legacy-named\n" +
+            "\n[sso-session legacy-named]\nsso_start_url = https://legacy.awsapps.com/start\nsso_region = us-east-1\nsso_registration_scopes = sso:account:access\n")
+        let tabbed = try managed.discover().first { $0.name == "tabbed" }
+        try check(tabbed?.id == legacy.id && tabbed?.ssoSessionName == "legacy-named")
+        // An indented sign-in section is edited the same way.
+        try write("[sso-session spaced]\n    sso_start_url = https://example.awsapps.com/start\n    sso_region = us-east-1\n")
+        try managed.updateSSOSession(named: "spaced", to: AWSSSOSessionReference(name: "spaced", startURL: "https://moved.awsapps.com/start", region: "us-west-2"))
+        try check(try text() == "[sso-session spaced]\n    sso_start_url = https://moved.awsapps.com/start\n    sso_region = us-west-2\n")
+        // A harmless setting written twice does not stop an edit to another one.
+        let doubled = "[profile doubled]\nsso_session = work-session\nsso_account_id = 123456789012\nsso_role_name = Developer\noutput = json\noutput = text\n\n" + sessionSection
+        try write(doubled)
+        try check(try managed.discover().map(\.name) == ["doubled"])
+        _ = try managed.updateProfile(name: "doubled", expectedID: workspace.id, region: "us-east-1")
+        try check(try text().contains("output = json\noutput = text\nregion = us-east-1\n"))
+
+        // An edit can be validated without writing, so a caller knows it
+        // will succeed before changing anything else on its behalf.
+        try write(original)
+        let backupsBefore = try files.contentsOfDirectory(atPath: backups.path).count
+        let preview = try managed.updateProfile(name: "workspace", expectedID: workspace.id, newName: "previewed", accountID: "999999999999", commit: false)
+        try check(preview.name == "previewed" && preview.id != workspace.id)
+        try check(try managed.updateSSOSession(named: "work-session", to: AWSSSOSessionReference(name: "previewed", startURL: "https://moved.awsapps.com/start", region: "us-west-2"), commit: false) == ["workspace"])
+        try check(try managed.convertLegacySSO(startURL: legacySession.startURL, region: legacySession.region, to: converted, commit: false) == ["legacy"])
+        try managed.remove(profiles: ["workspace", "legacy"], commit: false)
+        try check(try text() == original && (try files.contentsOfDirectory(atPath: backups.path).count) == backupsBefore)
+        try check(message { _ = try managed.updateProfile(name: "workspace", expectedID: workspace.id, newName: "legacy", commit: false) }.contains("already exists"))
+        try check(message { try managed.remove(profiles: [], ssoSession: "work-session", commit: false) }.contains("still uses this sign-in"))
+
+        // Nothing that ends a line reaches the file: not a newline, and not
+        // the Unicode line and paragraph separators either.
+        for separator in ["\u{2028}", "\u{2029}", "\u{85}", "\n", "\r", "\u{0B}", "\u{0C}"] {
+            try check(!AWSProfileDescriptor.validName("bad" + separator + "name") && !AWSProfileDescriptor.validName("bad" + separator))
+            try check(!AWSSSOSessionReference.validStartURL("https://example.awsapps.com/start" + separator) && !AWSSSOSessionReference.validStartURL("https://example.awsapps.com/" + separator + "start"))
+            try check(!AWSSSOSessionReference.validRegion("us-east-1" + separator) && !AWSSSOSessionReference.validRegion("us-" + separator + "east-1"))
+            try check(rejected { try managed.createSSOSession(AWSSSOSessionReference(name: "line" + separator + "break", startURL: added.startURL, region: added.region)) })
+            try check(rejected { try managed.createSSOSession(AWSSSOSessionReference(name: "line-break", startURL: added.startURL + separator + "sso_region=x", region: added.region)) })
+            try check(rejected { try managed.createSSOSession(AWSSSOSessionReference(name: "line-break", startURL: added.startURL, region: added.region + separator)) })
+            try check(rejected { _ = try managed.addSSOProfiles([AWSNewSSOProfile(name: "p" + separator + "q", accountID: "111111111111", roleName: "Admin", region: "")], session: work) })
+            try check(rejected { _ = try managed.addSSOProfiles([AWSNewSSOProfile(name: "line-break", accountID: "111111111111", roleName: "Admin" + separator, region: "")], session: work) })
+            try check(rejected { _ = try managed.addSSOProfiles([AWSNewSSOProfile(name: "line-break", accountID: "111111111111", roleName: "Admin", region: "us-east-1" + separator)], session: work) })
+            try check(rejected { _ = try managed.updateProfile(name: "workspace", expectedID: workspace.id, newName: "work" + separator + "space") })
+            try check(rejected { _ = try managed.updateProfile(name: "workspace", expectedID: workspace.id, region: "us-east-1" + separator) })
+            try check(rejected { _ = try managed.preparePendingLoginConfig(name: "console" + separator + "x", region: "us-east-1") })
+        }
+        try check(try text() == original)
+        try check(AWSProfileDescriptor.validName("ordinary name") && AWSSSOSessionReference.validRegion("us-east-1") && AWSSSOSessionReference.validStartURL("https://example.awsapps.com/start"))
+
         // Portal requests: fixed host from a validated Region, the two
         // documented paths, and the cached token only in the bearer header.
         // A disposable-test switch in the environment would redirect them.
@@ -704,6 +815,71 @@ enum AWSProfileConfigurationTests {
         try check(managed.portalEndpoint(region: "eu-west-1")?.absoluteString == "https://portal.sso.eu-west-1.amazonaws.com")
         try check(managed.portalEndpoint(region: "us-gov-west-1")?.absoluteString == "https://portal.sso.us-gov-west-1.amazonaws.com")
         try check(managed.portalEndpoint(region: "cn-north-1")?.absoluteString == "https://portal.sso.cn-north-1.amazonaws.com.cn")
+        // Renewing an expired access token, as AWS CLI does: the refresh
+        // token and client registration go only into the request to AWS, and
+        // the answer is saved back with everything else in the cache kept.
+        let refreshFile = cacheFile("work-session")
+        func writeRefreshable(_ changes: [String: Any?] = [:]) throws {
+            var value: [String: Any] = ["startUrl": work.startURL, "region": "us-east-1", "expiresAt": ISO8601DateFormatter().string(from: now.addingTimeInterval(-60)),
+                                        "accessToken": "synthetic-expired-token", "refreshToken": "synthetic-refresh", "clientId": "synthetic-client",
+                                        "clientSecret": "synthetic-client-secret", "registrationExpiresAt": ISO8601DateFormatter().string(from: now.addingTimeInterval(86_400)),
+                                        "futureField": ["kept": true]]
+            for (key, change) in changes { value[key] = change }
+            try JSONSerialization.data(withJSONObject: value).write(to: refreshFile)
+            try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: refreshFile.path)
+        }
+        func cached() throws -> [String: Any] { (try JSONSerialization.jsonObject(with: Data(contentsOf: refreshFile)) as? [String: Any]) ?? [:] }
+        try writeRefreshable()
+        try check(managed.portalRequest(.accounts, session: work, nextToken: nil, timeout: 10, now: now) == nil)
+        try check(managed.ssoSessionCacheStatus(for: work, now: now).hasRefreshToken && !managed.ssoSessionCacheStatus(for: work, now: now).accessTokenCurrent)
+        guard let refresh = managed.ssoTokenRefresh(for: work, timeout: 10, now: now) else { throw PeerFailure("A synthetic SSO token refresh request was not built.") }
+        try check(refresh.request.url?.absoluteString == "https://oidc.us-east-1.amazonaws.com/token" && refresh.request.httpMethod == "POST")
+        try check(refresh.request.value(forHTTPHeaderField: "Content-Type") == "application/json" && refresh.request.httpShouldHandleCookies == false)
+        try check(refresh.request.allHTTPHeaderFields?.values.contains { $0.contains("synthetic") } == false)
+        let sent = (try JSONSerialization.jsonObject(with: refresh.request.httpBody ?? Data()) as? [String: String]) ?? [:]
+        try check(sent == ["grantType": "refresh_token", "clientId": "synthetic-client", "clientSecret": "synthetic-client-secret", "refreshToken": "synthetic-refresh"])
+        // AWS refusing the grant is a sign-in matter; throttling is not.
+        func answer(_ value: [String: Any]) -> Data { (try? JSONSerialization.data(withJSONObject: value)) ?? Data() }
+        let expiredBytes = try Data(contentsOf: refreshFile)
+        for refusal in ["invalid_grant", "expired_token", "invalid_client", "unauthorized_client", "access_denied"] {
+            try check(managed.completeSSOTokenRefresh(refresh, for: work, status: refusal == "invalid_client" ? 401 : 400, body: answer(["error": refusal]), now: now) == .signInRequired)
+        }
+        try check(managed.completeSSOTokenRefresh(refresh, for: work, status: 400, body: answer(["error": "slow_down"]), now: now) == .failed)
+        try check(managed.completeSSOTokenRefresh(refresh, for: work, status: 500, body: answer(["error": "server_error"]), now: now) == .failed)
+        try check(managed.completeSSOTokenRefresh(refresh, for: work, status: 200, body: Data("not json".utf8), now: now) == .failed)
+        try check(managed.completeSSOTokenRefresh(refresh, for: work, status: 200, body: answer(["accessToken": "", "expiresIn": 3600]), now: now) == .failed)
+        try check(managed.completeSSOTokenRefresh(refresh, for: work, status: 200, body: answer(["accessToken": "synthetic-new-token"]), now: now) == .failed)
+        try check(managed.completeSSOTokenRefresh(refresh, for: work, status: 200, body: answer(["accessToken": "synthetic\nnew", "expiresIn": 3600]), now: now) == .failed)
+        try check(try Data(contentsOf: refreshFile) == expiredBytes)
+        try check(managed.completeSSOTokenRefresh(refresh, for: work, status: 200, body: answer(["accessToken": "synthetic-new-token", "expiresIn": 3600, "refreshToken": "synthetic-rotated-refresh", "tokenType": "Bearer"]), now: now) == .refreshed)
+        let renewed = try cached()
+        try check(renewed["accessToken"] as? String == "synthetic-new-token" && renewed["refreshToken"] as? String == "synthetic-rotated-refresh")
+        try check(renewed["clientId"] as? String == "synthetic-client" && renewed["clientSecret"] as? String == "synthetic-client-secret" && renewed["startUrl"] as? String == work.startURL)
+        try check((renewed["futureField"] as? [String: Bool]) == ["kept": true] && renewed["registrationExpiresAt"] != nil && renewed.count == 9)
+        try check(abs((ISO8601DateFormatter().date(from: renewed["expiresAt"] as? String ?? "")?.timeIntervalSince(now) ?? 0) - 3600) < 2)
+        try check((try files.attributesOfItem(atPath: refreshFile.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        try check(managed.ssoSessionCacheStatus(for: work, now: now).accessTokenCurrent)
+        try check(managed.portalRequest(.accounts, session: work, nextToken: nil, timeout: 10, now: now)?.value(forHTTPHeaderField: "x-amz-sso_bearer_token") == "synthetic-new-token")
+        // An answer that arrives after AWS CLI rewrote the cache is dropped.
+        let cliBytes = try Data(contentsOf: refreshFile)
+        try check(managed.completeSSOTokenRefresh(refresh, for: work, status: 200, body: answer(["accessToken": "synthetic-late-token", "expiresIn": 3600]), now: now) == .refreshed)
+        try check(try Data(contentsOf: refreshFile) == cliBytes)
+        // Without a refresh token kept by AWS: the old one stays.
+        try writeRefreshable()
+        let second = managed.ssoTokenRefresh(for: work, timeout: 10, now: now)!
+        try check(managed.completeSSOTokenRefresh(second, for: work, status: 200, body: answer(["accessToken": "synthetic-new-token", "expiresIn": 3600]), now: now) == .refreshed)
+        try check(try cached()["refreshToken"] as? String == "synthetic-refresh")
+        // Nothing to refresh with means a sign-in, and no request is built.
+        for missing in [["refreshToken": nil], ["clientId": nil], ["clientSecret": nil], ["registrationExpiresAt": nil], ["refreshToken": ""],
+                        ["registrationExpiresAt": ISO8601DateFormatter().string(from: now.addingTimeInterval(-1))], ["startUrl": "https://other.awsapps.com/start"],
+                        ["region": "us-west-2"]] as [[String: Any?]] {
+            try writeRefreshable(missing)
+            try check(managed.ssoTokenRefresh(for: work, timeout: 10, now: now) == nil)
+        }
+        try check(managed.ssoTokenRefresh(for: AWSSSOSessionReference(name: "absent", startURL: work.startURL, region: work.region), timeout: 10, now: now) == nil)
+        try check(managed.ssoTokenRefresh(for: AWSSSOSessionReference(name: "work-session", startURL: work.startURL, region: "evil.example.com/x"), timeout: 10, now: now) == nil)
+        try check(managed.oidcEndpoint(region: "eu-west-1")?.absoluteString == "https://oidc.eu-west-1.amazonaws.com" && managed.oidcEndpoint(region: "cn-north-1")?.absoluteString == "https://oidc.cn-north-1.amazonaws.com.cn")
+        try check(managed.oidcEndpoint(region: "us-east-1.evil.example") == nil && managed.oidcEndpoint(region: "us-east-1\n") == nil)
         try check(managed.portalEndpoint(region: "us-east-1.evil.example") == nil && managed.portalEndpoint(region: "") == nil && managed.portalEndpoint(region: "us-east-1@evil") == nil)
         return count
     }
