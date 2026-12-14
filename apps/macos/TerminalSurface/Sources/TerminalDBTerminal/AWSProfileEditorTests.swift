@@ -155,8 +155,23 @@ public final class TDBAWSProfileEditorTests: NSObject {
             try check(wait.evaluate(catalog: snapshot("signedIn", signedInAt: start - 3600), now: began.addingTimeInterval(1)) == .waiting(stalled: false), "an older signed-in reading is not this attempt's success")
             try check(wait.evaluate(catalog: snapshot("signedIn", signedInAt: start + 30), now: began.addingTimeInterval(31)) == .signedIn, "a newer sign-in time is success")
             wait = AWSSignInWait(target: .signIn(sessionID), catalog: snapshot("signedOut"), now: began); wait.accepted(attempt: attempt, now: began)
-            try check(wait.evaluate(catalog: snapshot("signedOut"), now: began.addingTimeInterval(21)) == .waiting(stalled: true), "an unobserved sign-in is reported as still waiting, not failed")
-            try check(wait.evaluate(catalog: snapshot("signedOut"), now: began.addingTimeInterval(600)) == .timedOut, "wait times out")
+            // A catalog without the attempt key (an older service) gives no evidence that the attempt ended.
+            var silent = snapshot("signedOut"); silent["signInAttempt"] = nil
+            try check(wait.evaluate(catalog: silent, now: began.addingTimeInterval(21)) == .waiting(stalled: true), "an unobserved sign-in without evidence is reported as still waiting, not failed")
+            try check(wait.evaluate(catalog: silent, now: began.addingTimeInterval(600)) == .timedOut, "wait times out")
+            // A sign-in that ends before it is ever seen running.
+            func ended(_ state: String = "signedOut", profile: String = "", running: String = "") -> [String: Any] {
+                var value = snapshot(state, running: running); value["signInProfile"] = profile; return value
+            }
+            wait = AWSSignInWait(target: .signIn(sessionID), catalog: snapshot("signedOut"), now: began); wait.accepted(attempt: attempt, now: began)
+            try check(wait.evaluate(catalog: ended(), now: began.addingTimeInterval(1)) == .waiting(stalled: false) && wait.evaluate(catalog: ended(), now: began.addingTimeInterval(3)) == .waiting(stalled: false), "a snapshot that may predate the start is not read as the end")
+            try check(wait.evaluate(catalog: ended(), now: began.addingTimeInterval(4)) == .waiting(stalled: false) && wait.evaluate(catalog: ended(), now: began.addingTimeInterval(5)) == .failed, "a fast failure is detected within seconds from the cleared attempt")
+            wait = AWSSignInWait(target: .signIn(sessionID), catalog: snapshot("signedOut"), now: began); wait.accepted(attempt: attempt, now: began)
+            try check(wait.evaluate(catalog: ended(), now: began.addingTimeInterval(30), fresh: false) == .waiting(stalled: true) && wait.evaluate(catalog: ended(), now: began.addingTimeInterval(31), fresh: false) == .waiting(stalled: true), "an out-of-date catalog never fails the attempt")
+            try check(wait.evaluate(catalog: ended(profile: "other", running: "00000000-0000-4000-8000-000000000009"), now: began.addingTimeInterval(32)) == .waiting(stalled: true), "another running sign-in is not evidence about this one")
+            wait = AWSSignInWait(target: .signIn(sessionID), catalog: snapshot("signedIn", signedInAt: start - 3600), now: began); wait.accepted(attempt: attempt, now: began)
+            _ = wait.evaluate(catalog: ended("signedIn"), now: began.addingTimeInterval(5))
+            try check(wait.evaluate(catalog: { var value = snapshot("signedIn", signedInAt: start + 2); value["signInProfile"] = ""; return value }(), now: began.addingTimeInterval(6)) == .signedIn, "a fast success is still decided from the sign-in's state and time")
             wait = AWSSignInWait(target: .console("sandbox"), catalog: [:], now: began); wait.accepted(attempt: attempt, now: began)
             try check(wait.evaluate(catalog: [:], now: began.addingTimeInterval(1)) == .waiting(stalled: false), "a console profile may not be listed yet")
             try check(wait.evaluate(catalog: ["signIns": [["id": "x", "kind": "console", "name": "sandbox", "state": "signedIn"]]], now: began.addingTimeInterval(2)) == .signedIn, "a console profile that appears signed in is success")
@@ -330,7 +345,7 @@ public final class TDBAWSProfileEditorTests: NSObject {
             fixture.setSignIn(sandboxID) { $0["state"] = "signingIn" }; editor.waitTick()
             let consoleChanged = fixture.changed
             fixture.setSignIn(sandboxID) { $0["state"] = "signedIn" }; editor.waitTick()
-            try check(editor.sheet == nil && fixture.changed > consoleChanged, "a finished console sign-in refreshes and closes")
+            try check(editor.sheet == nil && fixture.changed == consoleChanged && consoleChanged == 1, "a finished console sign-in closes, and the panel was refreshed once when the profile was added")
 
             // Add profiles to an existing sign-in.
             fixture = AWSProfileEditorFixture(catalog: base); editor = fixture.editor
@@ -545,6 +560,107 @@ public final class TDBAWSProfileEditorTests: NSObject {
             fixture.type(editor.profileRegionBox, "us-east-1")
             editor.primaryClicked(nil)
             try check(same(fixture.last("aws.profile.update"), ["profileId": engineering.id, "name": "engineering", "changes": ["region": "us-east-1"]]), "the chosen name is the one updated")
+
+            // A start payload built here can never begin sharing.
+            let built = AWSEditorSignIn.all(["signIns": [["id": "s", "kind": "sso", "name": "", "profileIds": ["p1"]], ["id": "c", "kind": "console", "name": "c"]]])
+            try check(built.count == 2 && same(built[0].start, ["profileId": "p1", "enroll": false]) && same(built[1].start, ["profileId": "c", "enroll": false]), "a built profile start payload opts out of sharing")
+            try check(same(AWSEditorSignIn.find(sessionID, in: base)?.start, ["profileId": engineering.id]) && same(AWSEditorSignIn.find(emptySessionID, in: base)?.start, ["ssoSession": "spare-sso"]), "a start payload from the catalog is passed through unchanged")
+
+            // A sign-in that fails at once reports the service's reason within seconds, without refresh requests.
+            var live = saved
+            live["signInAttempt"] = ""; live["signInProfile"] = ""; live["phase"] = "AWS sign-in did not finish. Try Sign In again."
+            fixture = AWSProfileEditorFixture(catalog: live); editor = fixture.editor
+            fixture.replies["aws.signIn.save"] = saved; fixture.replies["aws.signIn.start"] = ["accepted": true, "signInAttempt": attempt]
+            editor.addSignIn(); editor.primaryClicked(nil)
+            fixture.type(editor.urlField, "https://acme.awsapps.com/start"); fixture.type(editor.ssoRegionBox, "eu-west-1")
+            editor.primaryClicked(nil)
+            let waitChanged = fixture.changed, waitSent = fixture.sent.count
+            try check(editor.step == .waiting && waitChanged == 1, "the wait begins after one refresh for the saved sign-in")
+            fixture.canMutate = false
+            for _ in 0..<6 { fixture.now = fixture.now.addingTimeInterval(1); editor.waitTick() }
+            try check(editor.step == .waiting, "a stale panel catalog is not trusted as the end of the attempt")
+            fixture.canMutate = true
+            editor.waitTick()
+            try check(editor.step == .waiting, "one idle reading is not yet a failure")
+            fixture.now = fixture.now.addingTimeInterval(1); editor.waitTick()
+            try check(editor.step == .sso && editor.message.stringValue.hasPrefix("AWS sign-in did not finish. Try Sign In again.") && editor.message.stringValue.contains("check the start URL and the SSO Region"), "a fast failure shows the service's sentence in the form")
+            try check(fixture.changed == waitChanged && fixture.sent.count == waitSent, "waiting only reads the catalog: no refresh and no request")
+
+            // Cancel is believed only when the service confirms it.
+            editor.primaryClicked(nil)
+            fixture.replies["aws.signIn.cancel"] = ["error": "AWS Access is busy."]
+            editor.cancelClicked(nil)
+            try check(editor.step == .waiting && editor.cancelFailed && editor.message.stringValue == "The sign-in could not be canceled. AWS Access is busy." && editor.cancel.title == "Try to Cancel Again" && editor.cancel.isEnabled && !editor.primary.isHidden && editor.primary.title == "Stop Waiting" && editor.primary.isEnabled, "a refused cancel keeps the wait and offers a retry")
+            try inspect(fixture, "cancel-failed")
+            fixture.replies["aws.signIn.cancel"] = ["accepted": true]
+            editor.cancelClicked(nil)
+            try check(editor.step == .sso && editor.message.stringValue.hasPrefix("Sign-in canceled"), "a confirmed retry reports the cancel")
+            editor.primaryClicked(nil)
+            fixture.replies["aws.signIn.cancel"] = ["error": "AWS Access is busy."]
+            editor.cancelClicked(nil); editor.primaryClicked(nil)
+            try check(editor.step == .sso && editor.message.stringValue.contains("was not canceled and may still finish"), "Stop Waiting never claims a cancel")
+            editor.close()
+            // A console profile whose sheet closed before the service answered.
+            fixture = AWSProfileEditorFixture(catalog: base); editor = fixture.editor
+            fixture.held = ["aws.console.add"]
+            editor.addSignIn(); editor.kindConsole.performClick(nil); editor.primaryClicked(nil)
+            fixture.type(editor.consoleNameField, "sandbox"); editor.primaryClicked(nil); editor.close()
+            fixture.release("aws.console.add", ["accepted": true, "signInAttempt": attempt, "profileName": "sandbox"])
+            try check(same(fixture.last("aws.signIn.cancel"), ["signInAttempt": attempt]) && fixture.changed == 1, "a start that lands after the sheet closed is cancelled and the panel refreshed")
+
+            // A confirmed removal is never dropped silently.
+            fixture = AWSProfileEditorFixture(catalog: base); editor = fixture.editor
+            fixture.editor.alertForTesting = { request in
+                fixture.alerts.append(request)
+                if request.buttons.first == "Delete Profile" { fixture.canMutate = false }
+                if request.buttons.first == "Try Again" { fixture.canMutate = true }
+                return 0
+            }
+            editor.deleteProfile(profileID: engineering.id)
+            try check(fixture.alerts.count == 2 && fixture.alerts[1].buttons == ["Try Again", "Cancel"] && fixture.alerts[1].text.contains("Nothing was removed") && fixture.count("aws.profile.delete") == 1 && fixture.changed == 1, "a busy panel is explained and the removal can be retried")
+
+            // An edit that stops sharing says so before Save.
+            fixture = AWSProfileEditorFixture(catalog: base); editor = fixture.editor
+            editor.editSignIn(signInID: sessionID)
+            fixture.type(editor.signInNameField, "work")
+            try check(editor.sharingWarning.isHidden, "a rename keeps sharing and shows no warning")
+            fixture.type(editor.ssoRegionBox, "eu-central-1")
+            try check(!editor.sharingWarning.isHidden && editor.sharingWarning.stringValue.hasPrefix("Saving this change stops sharing 1 profile of this sign-in"), "a region change warns that sharing stops")
+            try inspect(fixture, "edit-sign-in-warning")
+            fixture.type(editor.ssoRegionBox, "us-east-1"); fixture.type(editor.urlField, "https://moved.awsapps.com/start")
+            try check(!editor.sharingWarning.isHidden, "a start URL change warns that sharing stops")
+            editor.close()
+            fixture.setSignIn(sessionID) { $0["state"] = "signedOut" }
+            editor.editProfile(profileID: production.id)
+            fixture.type(editor.profileNameField, "prod"); fixture.type(editor.profileRegionBox, "eu-west-1")
+            try check(editor.sharingWarning.isHidden, "a profile rename or region change keeps sharing")
+            fixture.type(editor.roleField, "PowerUser")
+            try check(!editor.sharingWarning.isHidden && editor.sharingWarning.stringValue.contains("because its account or role changes"), "a role change on a shared profile warns that sharing stops")
+            editor.close(); editor.editProfile(profileID: engineering.id)
+            fixture.type(editor.accountField, "999999999999")
+            try check(editor.sharingWarning.isHidden && editor.primary.isEnabled, "an unshared profile has nothing to warn about")
+            editor.close()
+
+            // A directory that loaded only in part.
+            fixture = AWSProfileEditorFixture(catalog: base); editor = fixture.editor
+            fixture.replies["aws.sso.directory"] = ["truncated": true, "existing": [[String: Any]](), "accounts": [
+                ["accountId": "666666666666", "accountName": "Acme Lab", "email": "", "roles": ["Admin", "Reader"]],
+                ["accountId": "777777777777", "accountName": "Broken", "email": "", "roles": [String](), AWSDirectory.rolesUnavailableKey: true]]]
+            editor.addProfiles(signInID: sessionID)
+            guard let partial = editor.sheet?.contentView else { return false }
+            try check(editor.directoryState == .loaded && editor.directoryIncomplete && editor.pairRows.count == 2 && allSubviews(partial).contains(editor.loadAgain) && editor.directoryNote.stringValue.hasPrefix("This list is incomplete"), "a partial list is shown with a note and Load Again")
+            try check(allSubviews(partial).filter { $0.identifier?.rawValue == "aws-editor-roles-unavailable" && !$0.isHiddenOrHasHiddenAncestor }.count == 1 && allSubviews(partial).filter { $0.identifier?.rawValue == "aws-editor-account-header" }.count == 2, "an account whose roles did not load is listed as such")
+            try inspect(fixture, "directory-partial")
+            editor.pairRows[0].check.performClick(nil); fixture.type(editor.pairRows[0].field, "lab-admin")
+            fixture.replies["aws.sso.directory"] = ["truncated": false, "existing": [[String: Any]](), "accounts": [
+                ["accountId": "666666666666", "accountName": "Acme Lab", "email": "", "roles": ["Admin", "Reader"]],
+                ["accountId": "777777777777", "accountName": "Broken", "email": "", "roles": ["Reader"]]]]
+            editor.loadAgain.performClick(nil)
+            try check(fixture.count("aws.sso.directory") == 2 && editor.directoryState == .loaded && !editor.directoryIncomplete && editor.pairRows.count == 3 && editor.pairRows[0].isChecked && editor.pairRows[0].name == "lab-admin" && !editor.pairRows[1].isChecked && editor.sheet?.contentView.map { !allSubviews($0).contains(editor.loadAgain) } == true, "Load Again completes the list and keeps what was checked and typed")
+            fixture.replies["aws.sso.directory"] = ["truncated": false, "existing": [[String: Any]](), "accounts": [["accountId": "777777777777", "accountName": "Broken", "roles": [String](), AWSDirectory.rolesUnavailableKey: true]]]
+            editor.loadAgainClicked(nil)
+            try check(editor.directoryState == .loaded && editor.directoryIncomplete && editor.pairRows.isEmpty && !editor.primary.isEnabled, "a list with nothing loaded is incomplete, not empty")
+            editor.close()
 
             print("AWS profile editor checks passed: \(checks)")
             return true
