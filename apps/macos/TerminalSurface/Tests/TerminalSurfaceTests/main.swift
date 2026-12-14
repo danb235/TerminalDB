@@ -408,6 +408,8 @@ do {
 }
 
 check(TDBAWSFooterPresentationTests.run(), "AWS footer presentation")
+check(TDBAWSFooterPopoverTests.run(), "AWS footer popover")
+check(TDBAWSSignInRemindersTests.run(), "AWS sign-in reminders")
 
 print("Terminal surface regression checks: \(checks - failures)/\(checks) passed")
 exit(failures == 0 ? 0 : 1)
