@@ -263,18 +263,18 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
                 try check(menu.items[index].isEnabled, "menu item enabled: " + title)
                 menu.performActionForItem(at: index)
             }
-            let ssoTitle = "WORKSPACE-SSO", consoleTitle = "admin-console"
-            func header(_ title: String = "WORKSPACE-SSO", _ panel: TDBAWSAccessPanel? = nil) -> NSView? {
+            let ssoTitle = "workspace-sso", consoleTitle = "admin-console"
+            func header(_ title: String = "workspace-sso", _ panel: TDBAWSAccessPanel? = nil) -> NSView? {
                 headers(panel).first { (descendant($0, "aws-session-name") as? NSTextField)?.stringValue == title }
             }
-            func headerField(_ identifier: String, _ title: String = "WORKSPACE-SSO", _ panel: TDBAWSAccessPanel? = nil) -> NSTextField? {
+            func headerField(_ identifier: String, _ title: String = "workspace-sso", _ panel: TDBAWSAccessPanel? = nil) -> NSTextField? {
                 header(title, panel).flatMap { descendant($0, identifier) as? NSTextField }
             }
-            func headerText(_ identifier: String, _ title: String = "WORKSPACE-SSO", _ panel: TDBAWSAccessPanel? = nil) -> String { headerField(identifier, title, panel)?.stringValue ?? "" }
-            func headerButton(_ title: String = "WORKSPACE-SSO", _ panel: TDBAWSAccessPanel? = nil) -> NSButton? { header(title, panel).flatMap { descendant($0, "aws-session-primary") as? NSButton } }
-            func headerMenu(_ title: String = "WORKSPACE-SSO", _ panel: TDBAWSAccessPanel? = nil) -> NSMenu? { (header(title, panel).flatMap { descendant($0, "aws-session-actions") } as? NSButton)?.menu }
+            func headerText(_ identifier: String, _ title: String = "workspace-sso", _ panel: TDBAWSAccessPanel? = nil) -> String { headerField(identifier, title, panel)?.stringValue ?? "" }
+            func headerButton(_ title: String = "workspace-sso", _ panel: TDBAWSAccessPanel? = nil) -> NSButton? { header(title, panel).flatMap { descendant($0, "aws-session-primary") as? NSButton } }
+            func headerMenu(_ title: String = "workspace-sso", _ panel: TDBAWSAccessPanel? = nil) -> NSMenu? { (header(title, panel).flatMap { descendant($0, "aws-session-actions") } as? NSButton)?.menu }
             func disclosure(_ panel: TDBAWSAccessPanel? = nil) -> NSButton? { header(ssoTitle, panel).flatMap { descendant($0, "aws-session-disclosure") as? NSButton } }
-            func attention(_ title: String = "WORKSPACE-SSO", _ panel: TDBAWSAccessPanel? = nil) -> NSTextField? { headerField("aws-session-attention", title, panel) }
+            func attention(_ title: String = "workspace-sso", _ panel: TDBAWSAccessPanel? = nil) -> NSTextField? { headerField("aws-session-attention", title, panel) }
             func everyMenuTitle(_ panel: TDBAWSAccessPanel? = nil) -> [String] {
                 allSubviews((panel ?? view).list).compactMap { ($0 as? NSButton)?.menu }.flatMap(titles)
             }
@@ -282,9 +282,9 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             // Optional review images of the real panel. Fixture data only.
             let snapshotDirectory = ProcessInfo.processInfo.environment["TERMINALDB_AWS_UI_SNAPSHOTS"]
             if snapshotDirectory != nil { view.panel.appearance = NSAppearance(named: .darkAqua) }
-            func snapshot(_ name: String) {
+            func snapshot(_ name: String, size: NSSize = NSSize(width: 700, height: 760)) {
                 guard let snapshotDirectory, let content = view.panel.contentView else { return }
-                view.panel.setContentSize(NSSize(width: 700, height: 760)); content.layoutSubtreeIfNeeded(); view.list.layoutSubtreeIfNeeded()
+                view.panel.setContentSize(size); content.layoutSubtreeIfNeeded(); view.list.layoutSubtreeIfNeeded()
                 guard let image = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { return }
                 content.cacheDisplay(in: content.bounds, to: image)
                 guard let output = content.bitmapImageRepForCachingDisplay(in: content.bounds), let context = NSGraphicsContext(bitmapImageRep: output) else { return }
@@ -315,49 +315,70 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             try check(profileRows().count == 8 && hasRow("engineering") && disclosures.isExpanded(sessionID), "the disclosure shows the profiles and records the choice")
             try check(UserDefaults.standard.stringArray(forKey: "TDBAWSExpandedSignIns") == untouchedDefaults, "tests never write the real disclosure defaults")
 
-            for width in [600.0, 700.0, 1000.0] {
-                view.panel.setContentSize(NSSize(width: width, height: 560))
-                guard let content = view.panel.contentView else { return false }
+            // Every row and header: one line each, nothing overlapping, one
+            // action column, and titles that fit their buttons.
+            func checkLayout(_ width: Double, height: Double = 560) throws {
+                view.panel.setContentSize(NSSize(width: width, height: height))
+                guard let content = view.panel.contentView else { throw PeerFailure("AWS interface: missing content view") }
                 content.layoutSubtreeIfNeeded(); view.list.layoutSubtreeIfNeeded()
-                try check(profileRows().count == 8 && headers().count == 2, "fixture rows at width \(width)")
                 let clip = view.scroll.contentView.convert(view.scroll.contentView.bounds, to: content)
                 var columnX: CGFloat?
                 func rect(_ item: NSView) -> NSRect { item.superview!.convert(item.alignmentRect(forFrame: item.frame), to: content) }
                 for row in profileRows() + headers() {
                     let session = row.identifier?.rawValue == "aws-session-row"
-                    guard let title = descendant(row, session ? "aws-session-state" : "aws-profile-name") as? NSTextField,
-                          let state = descendant(row, session ? "aws-session-detail" : "aws-profile-state") as? NSTextField,
-                          let more = descendant(row, session ? "aws-session-actions" : "aws-profile-actions") else { return false }
-                    let nameRect = rect(title), stateRect = rect(state), moreRect = rect(more)
+                    guard let title = descendant(row, session ? "aws-session-name" : "aws-profile-name") as? NSTextField,
+                          let identity = descendant(row, session ? "aws-session-kind" : "aws-profile-identity") as? NSTextField,
+                          let state = descendant(row, session ? "aws-session-state" : "aws-profile-state") as? NSTextField,
+                          let more = descendant(row, session ? "aws-session-actions" : "aws-profile-actions") else { throw PeerFailure("AWS interface: a row is missing a line") }
+                    let nameRect = rect(title), identityRect = rect(identity), stateRect = rect(state), moreRect = rect(more)
+                    let rowRect = row.superview!.convert(row.frame, to: content)
                     try check(descendant(row, "aws-profile-details") == nil, "rows have no Details button")
                     try check(nameRect.width >= 150 && nameRect.height >= 16 && stateRect.height >= 14 && !nameRect.intersects(stateRect), "row text geometry at width \(width)")
-                    try check(moreRect.maxX <= clip.maxX + 1 && nameRect.minX >= clip.minX - 1 && title.maximumNumberOfLines == 1 && state.maximumNumberOfLines == 1, "row bounds at width \(width)")
-                    if let action = descendant(row, session ? "aws-session-primary" : "aws-profile-primary"), action is NSButton {
+                    try check(!nameRect.intersects(identityRect) && !identityRect.intersects(stateRect) && nameRect.maxY <= rowRect.maxY && stateRect.minY >= rowRect.minY, "the three lines stack inside the row at width \(width)")
+                    try check(moreRect.maxX <= clip.maxX + 1 && nameRect.minX >= clip.minX - 1, "row bounds at width \(width)")
+                    for field in [title, identity, state] {
+                        try check(field.maximumNumberOfLines == 1 && field.lineBreakMode != .byWordWrapping && field.lineBreakMode != .byClipping && field.toolTip?.isEmpty == false, "text truncates on one line, with its full text in a tooltip, at width \(width)")
+                    }
+                    // Headers and profiles share one type scale and one grid.
+                    try check(title.font?.pointSize == 14 && identity.font?.pointSize == 12 && state.font?.pointSize == 12, "names, details and states use one style")
+                    try check(abs((rowRect.maxY - nameRect.maxY) - 10) < 2, "names sit at the same height in headers and rows at width \(width)")
+                    if let action = descendant(row, session ? "aws-session-primary" : "aws-profile-primary") as? NSButton {
                         let actionRect = rect(action)
-                        try check(nameRect.maxX <= actionRect.minX - 8 && stateRect.maxX <= actionRect.minX - 8 && actionRect.maxX <= moreRect.minX - 4, "action column geometry at width \(width)")
+                        try check(nameRect.maxX <= actionRect.minX - 8 && identityRect.maxX <= actionRect.minX - 8 && stateRect.maxX <= actionRect.minX - 8 && actionRect.maxX <= moreRect.minX - 4, "action column geometry at width \(width)")
                         try check(columnX.map { abs($0 - actionRect.maxX) < 1 } ?? true, "actions align at width \(width)")
+                        try check(action.fittingSize.width <= actionRect.width + 1, "the button title fits at width \(width): " + action.title)
+                        try check(abs(actionRect.midY - (rowRect.maxY - 37)) < 2, "buttons sit at the same height in headers and rows at width \(width)")
                         columnX = actionRect.maxX
                     }
-                    if !session, let identity = descendant(row, "aws-profile-identity") as? NSTextField {
-                        let identityRect = rect(identity)
-                        try check(!nameRect.intersects(identityRect) && !identityRect.intersects(stateRect) && identity.maximumNumberOfLines == 1 && identity.font?.pointSize == 12 && title.font?.pointSize == 14, "identity geometry")
-                    }
-                    if session, let name = descendant(row, "aws-session-name") as? NSTextField {
-                        try check(!rect(name).intersects(nameRect) && name.maximumNumberOfLines == 1 && rect(name).minX >= clip.minX - 1, "sign-in title geometry at width \(width)")
-                    }
                     if let toggle = descendant(row, "aws-session-disclosure") {
-                        let toggleRect = rect(toggle), rowRect = row.superview!.convert(row.frame, to: content)
+                        let toggleRect = rect(toggle)
                         try check(!toggleRect.intersects(stateRect) && !toggleRect.intersects(nameRect) && toggleRect.minX >= clip.minX - 1 && toggleRect.maxX <= moreRect.minX
                                   && toggleRect.minY >= rowRect.minY && toggleRect.maxY <= rowRect.maxY, "disclosure geometry at width \(width)")
+                        if let notice = descendant(row, "aws-session-attention") as? NSTextField, !notice.isHidden {
+                            try check(rect(notice).minX >= toggleRect.maxX && rect(notice).maxX <= moreRect.minX && !rect(notice).intersects(stateRect), "attention sits beside the disclosure at width \(width)")
+                        }
                     }
                 }
                 let addRect = view.addButton.convert(view.addButton.bounds, to: content), helpRect = view.helpButton.convert(view.helpButton.bounds, to: content)
                 try check(!view.addButton.isHidden && content.bounds.contains(addRect) && !addRect.intersects(helpRect) && !addRect.intersects(clip), "Add sits in the footer at width \(width)")
+                for caption in view.list.arrangedSubviews.compactMap({ $0 as? NSStackView }).flatMap(\.arrangedSubviews).compactMap({ $0 as? NSTextField }) where caption.stringValue.contains("“about”") {
+                    try check(caption.intrinsicContentSize.width <= clip.width - 12 && caption.frame.height <= 17, "the estimate note fits on one line at width \(width)")
+                }
+                try check(view.subtitle.frame.height > 0 && !view.subtitle.convert(view.subtitle.bounds, to: content).intersects(clip), "the page description stays above the list at width \(width)")
             }
+            for width in [600.0, 700.0, 1000.0] {
+                try checkLayout(width)
+                try check(profileRows().count == 8 && headers().count == 2, "fixture rows at width \(width)")
+            }
+            try check(headerText("aws-session-name") == "workspace-sso" && headerText("aws-session-name", consoleTitle) == "admin-console", "every sign-in shows its name as written")
+            try check(headerText("aws-session-kind") == "SSO · example.awsapps.com" && headerText("aws-session-kind", consoleTitle) == "Console login · 999999999999 · user/fixture-admin", "every sign-in says what kind it is")
+            try check(headerField("aws-session-name")?.font == headerField("aws-session-name", consoleTitle)?.font && headerField("aws-session-name")?.textColor == headerField("aws-session-name", consoleTitle)?.textColor
+                      && headerField("aws-session-state")?.font == headerField("aws-session-state", consoleTitle)?.font, "SSO and console sign-ins share one header style")
             try check(!buttonTitles(view.view).contains("Details"), "no Details buttons anywhere")
 
             // Signed out: one visible Sign In for the whole sign-in.
-            try check(headerText("aws-session-state") == "Signed out" && headerText("aws-session-detail") == "Ended " + AWSSignInPresentation.moment(time - 600, now: clock) + ". Sign in to renew 3 profiles.", "signed-out header")
+            try check(headerText("aws-session-state") == "Signed out · ended " + AWSSignInPresentation.moment(time - 600, now: clock) && headerField("aws-session-state")?.toolTip?.contains("Sign in to renew 3 profiles.") == true, "signed-out header")
+            try check(headerField("aws-session-state")?.toolTip?.contains("TerminalDB checks each profile after you sign in.") == true, "a signed-out header says when its profiles are checked")
             try check(headerField("aws-session-state")?.textColor == .systemOrange, "signed out stands out")
             try check(headerButton()?.title == "Sign In" && headerButton()?.isEnabled == true && headerButton()?.bezelColor == .controlAccentColor, "sign in is a first-class accent button")
             headerButton()?.performClick(nil)
@@ -366,7 +387,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
                 try check(primary(name)?.title != "Sign In" && primary(name)?.title != "Sign In Again", "grouped rows never repeat sign-in")
             }
             try check(try statusText("production") == "Access until " + AWSSignInPresentation.moment(expiration, now: clock) && (try statusField("production")).textColor == .systemOrange, "signed-out source shows when its issued access ends")
-            try check(try statusText("engineering") == "Signed out · sign in above to renew", "signed-out profile without access says so")
+            try check(try statusText("engineering") == "Checked after sign-in" && (try statusField("engineering")).textColor != .systemOrange && primary("engineering") == nil, "a never-checked profile of a signed-out sign-in says when it is checked")
             try check(try statusText("migrated").hasPrefix("Ready"), "a receiver does not depend on this Mac's sign-in")
             try check(try identityText("production") == "222222222222 · Developer · Shared from This Mac", "a shared profile names its provenance")
             try check(try identityText("engineering") == "111111111111 · Developer", "a plain local profile shows no provenance")
@@ -378,15 +399,18 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             // A session with no profiles yet starts by its name.
             var bare = sso("signedOut"); bare["profileIds"] = [String](); bare["start"] = ["ssoSession": "workspace-sso"]
             view.catalog = signedCatalog(bare); view.render()
-            try check(disclosure() == nil && headerText("aws-session-detail").hasSuffix("Sign in, then add profiles."), "an empty SSO sign-in still lists")
+            try check(disclosure() == nil && headerField("aws-session-state")?.toolTip?.contains("Sign in, then add profiles.") == true, "an empty SSO sign-in still lists")
             headerButton()?.performClick(nil)
             try check(requested.last?.0 == "aws.signIn.start" && requested.last?.1["ssoSession"] as? String == "workspace-sso" && requested.last?.1["profileId"] == nil, "an empty sign-in starts by session name")
 
             // Signed in: the time left leads, with Reauthenticate beside it.
             view.catalog = signedCatalog(healthy); view.render()
             let endText = AWSSignInPresentation.moment(time + 3 * 3600 + 12 * 60, now: clock)
-            try check(headerText("aws-session-state") == "Signed in · 3 h 12 min left", "signed-in header shows the time left")
-            try check(headerText("aws-session-detail") == "Until about " + endText && disclosure()?.title == "3 profiles", "signed-in header shows an estimated end, with the profile count on the disclosure")
+            try check(headerText("aws-session-state") == "Signed in · 3 h 12 min left · until about " + endText, "signed-in header shows the time left and an estimated end")
+            try check(disclosure()?.title == "3 profiles" && header().flatMap { descendant($0, "aws-session-detail") } == nil, "the profile count is on the disclosure")
+            try check(headerField("aws-session-state")?.toolTip?.contains("TerminalDB checks access automatically") == true && (try statusField("engineering")).toolTip?.contains("TerminalDB checks access automatically") == true
+                      && view.subtitle.stringValue.contains("Access is checked automatically."), "automatic checking is explained without scrolling")
+            try check(!allSubviews(view.list).compactMap { ($0 as? NSTextField)?.stringValue }.contains { $0.contains("checks access automatically") }, "the explanation is not a caption that scrolls away")
             try check(headerField("aws-session-state")?.textColor == .labelColor, "healthy sign-in is not orange")
             try check(headerButton()?.title == "Reauthenticate" && headerButton()?.bezelColor == nil, "a signed-in sign-in offers Reauthenticate")
             headerButton()?.performClick(nil)
@@ -395,7 +419,8 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             headerButton()?.performClick(nil)
             try check(headerButton()?.title == "Reauthenticate" && requested.last?.0 == "aws.signIn.start" && requested.last?.1["restart"] == nil, "Reauthenticate is a plain sign-in when the session cannot restart")
             view.catalog = signedCatalog(healthy); view.render()
-            try check(try statusText("production") == "Renewal paused · reauthenticate above" && (try statusText("engineering")) == "Not checked yet", "signed-in profiles report their own state")
+            try check(try statusText("production") == "Renewal paused · reauthenticate above" && (try statusText("engineering")) == "Checking…" && primary("engineering") == nil, "a signed-in profile without a result yet is being checked")
+            try check(!allSubviews(view.list).compactMap { ($0 as? NSTextField)?.stringValue }.contains { $0.hasPrefix("Not checked") }, "no profile of a signed-in sign-in is a dead end")
             try check((try statusField("production")).toolTip?.contains("Last checked " + AWSSignInPresentation.moment(expiration - 3600, now: clock)) == true, "the last check time is a tooltip on the status line")
             disclosure()?.performClick(nil)
             try check(!hasRow("production") && attention()?.isHidden == false && attention()?.stringValue == "1 profile needs attention" && attention()?.textColor == .systemOrange, "a collapsed header rolls up attention")
@@ -423,9 +448,9 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
 
             // The countdown follows the displayed minute, not only the wall clock.
             view.catalog = signedCatalog(sso("signedIn", end: time + 192 * 60 + 5)); view.render()
-            try check(headerText("aws-session-state") == "Signed in · 3 h 13 min left", "countdown before the minute turns")
+            try check(headerText("aws-session-state").hasPrefix("Signed in · 3 h 13 min left · "), "countdown before the minute turns")
             view.clockForTesting = clock.addingTimeInterval(10); view.render()
-            try check(headerText("aws-session-state") == "Signed in · 3 h 12 min left", "countdown updates when the displayed time changes")
+            try check(headerText("aws-session-state").hasPrefix("Signed in · 3 h 12 min left · "), "countdown updates when the displayed time changes")
             view.clockForTesting = clock
 
             // Sign-in menu: session length and management.
@@ -444,8 +469,8 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             let customLengths = headerMenu().flatMap { item($0, "Session Length") }?.submenu
             try check(customLengths?.items.first { $0.title == "8 hours" }?.state == .on && customLengths?.items.first?.state == .off, "custom length is checked")
             try check(customLengths?.items.last?.title == "Custom…" && customLengths?.items.filter { $0.state == .on }.count == 1 && customLengths?.items.contains { $0.title.hasSuffix("(set by you)") } == false, "a preset custom length is not listed twice")
-            try check(headerField("aws-session-detail")?.toolTip?.contains("estimate") == true && headerField("aws-session-detail")?.toolTip?.contains("Session Length in the actions menu") == true, "the estimated end explains itself and points to Session Length")
-            try check(headerField("aws-session-detail", consoleTitle)?.toolTip?.contains("estimate") != true, "a real end time is not called an estimate")
+            try check(headerField("aws-session-state")?.toolTip?.contains("estimate") == true && headerField("aws-session-state")?.toolTip?.contains("Session Length in the actions menu") == true, "the estimated end explains itself and points to Session Length")
+            try check(headerField("aws-session-state", consoleTitle)?.toolTip?.contains("estimate") != true, "a real end time is not called an estimate")
 
             // Custom…: the exact length an administrator set.
             var customPrompts: [(String, Double)] = []
@@ -484,19 +509,19 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
 
             // Every other header state.
             view.catalog = signedCatalog(sso("signedIn", end: time + 20 * 60)); view.render()
-            try check(headerField("aws-session-state")?.textColor == .systemOrange && headerText("aws-session-state") == "Signed in · 20 min left" && headerButton()?.title == "Reauthenticate", "ending soon is highlighted")
+            try check(headerField("aws-session-state")?.textColor == .systemOrange && headerText("aws-session-state").hasPrefix("Signed in · 20 min left · until about ") && headerButton()?.title == "Reauthenticate", "ending soon is highlighted")
             snapshot("ending-soon")
             view.catalog = signedCatalog(sso("signedIn", end: time - 60)); view.render()
-            try check(headerText("aws-session-state") == "Session may have ended" && headerText("aws-session-detail").hasPrefix("Expected to end about ") && headerButton()?.title == "Sign In", "a passed estimate offers Sign In")
+            try check(headerText("aws-session-state").hasPrefix("Session may have ended · expected about ") && headerField("aws-session-state")?.toolTip?.contains("Sign in to keep 3 profiles renewing.") == true && headerButton()?.title == "Sign In", "a passed estimate offers Sign In")
             headerButton()?.performClick(nil)
             try check(requested.last?.0 == "aws.signIn.start" && requested.last?.1["restart"] == nil, "signing in after a passed estimate is a plain sign-in")
             view.catalog = signedCatalog(sso("signedIn")); view.render()
-            try check(headerText("aws-session-state") == "Signed in" && headerText("aws-session-detail") == "End time appears after your next sign-in" && headerButton()?.title == "Reauthenticate", "a sign-in without a known end still reauthenticates")
+            try check(headerText("aws-session-state") == "Signed in" && headerField("aws-session-state")?.toolTip?.contains("End time appears after your next sign-in") == true && headerButton()?.title == "Reauthenticate", "a sign-in without a known end still reauthenticates")
             view.catalog = signedCatalog(sso("unknown")); view.render()
             try check(headerText("aws-session-state") == "Sign-in status unknown" && headerButton()?.title == "Sign In" && headerButton()?.bezelColor == .controlAccentColor, "an unknown sign-in offers Sign In")
             view.catalog = signedCatalog(sso("signingIn")); view.catalog["signInProfile"] = production.id
             view.catalog["signInProfiles"] = [engineering.id, production.id]; view.render()
-            try check(headerText("aws-session-state") == "Signing in…" && headerButton()?.title == "Cancel", "a running sign-in offers Cancel")
+            try check(headerText("aws-session-state") == "Signing in… · finish in your browser" && headerButton()?.title == "Cancel", "a running sign-in offers Cancel")
             try check(try statusText("production") == "Signing in…", "row sign-in progress")
             try check(headerButton(consoleTitle)?.isEnabled == false, "one browser sign-in at a time")
             headerButton()?.performClick(nil)
@@ -504,8 +529,8 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
 
             // A console login is a single row with its own sign-in.
             view.catalog = signedCatalog(healthy); view.render()
-            try check(headerText("aws-session-state", consoleTitle) == "Signed in · 11 h left", "console login shows the time left")
-            try check(headerText("aws-session-detail", consoleTitle) == "Until " + AWSSignInPresentation.moment(time + 11 * 3600, now: clock) + " · 999999999999 · user/fixture-admin", "console login shows its real end and identity")
+            try check(headerText("aws-session-state", consoleTitle) == "Signed in · 11 h left · until " + AWSSignInPresentation.moment(time + 11 * 3600, now: clock), "console login shows the time left and its real end")
+            try check(headerText("aws-session-kind", consoleTitle) == "Console login · 999999999999 · user/fixture-admin", "console login shows its identity")
             try check(headerButton(consoleTitle)?.title == "Reauthenticate" && attention(consoleTitle)?.isHidden == true, "console login reauthenticates")
             headerButton(consoleTitle)?.performClick(nil)
             try check(requested.last?.0 == "aws.signIn.start" && requested.last?.1["profileId"] as? String == consoleLogin.id && requested.last?.1["restart"] == nil, "console reauthentication is a plain sign-in for its profile")
@@ -519,11 +544,11 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             try check(managed.last?.0 == "deleteProfile" && managed.last?.1 == consoleLogin.id, "console delete routing")
             view.catalog["sources"] = [production.id, consoleLogin.id]
             view.catalog["sourceChecks"] = [consoleLogin.id: ["state": "accessDenied"]]; view.render()
-            try check(headerText("aws-session-detail", consoleTitle).hasSuffix("Shared from This Mac") && attention(consoleTitle)?.stringValue.hasPrefix("Access denied") == true && !hasRow(consoleTitle), "a console login reports sharing and attention on its one row")
+            try check(headerText("aws-session-kind", consoleTitle).hasSuffix("Shared from This Mac") && attention(consoleTitle)?.stringValue.hasPrefix("Access denied") == true && !hasRow(consoleTitle), "a console login reports sharing and attention on its one row")
             try perform(headerMenu(consoleTitle) ?? NSMenu(), "Stop Sharing…")
             try check(removals.last?.0 == consoleLogin.id && removals.last?.1 == true, "console stop sharing asks first")
             view.catalog = signedCatalog(healthy, console: console("signedOut")); view.render()
-            try check(headerText("aws-session-state", consoleTitle) == "Signed out" && headerText("aws-session-detail", consoleTitle) == "Sign in to use this profile." && headerButton(consoleTitle)?.title == "Sign In", "signed-out console login")
+            try check(headerText("aws-session-state", consoleTitle) == "Signed out" && headerField("aws-session-state", consoleTitle)?.toolTip?.contains("Sign in to use this profile.") == true && headerButton(consoleTitle)?.title == "Sign In", "signed-out console login")
 
             // Row menus: sharing and management live here, not in a button.
             view.catalog = signedCatalog(healthy)
@@ -621,13 +646,47 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             let editorHost = view.editor
             try check(editorHost.isKind(of: AWSProfileEditor.self) && view.editor === editorHost, "one editor is kept for the panel")
 
+            // Long names at the smallest window: everything truncates, nothing
+            // overlaps or wraps, and the full text stays in tooltips.
+            let longSession = "platform-engineering-production-identity-center-primary-session-for-all-teams"
+            let longProfile = AWSProfileDescriptor(name: "analytics-warehouse-production-read-only-quarterly-reporting-profile", kind: "sso", ssoStartURL: "https://example.awsapps.com/start", ssoRegion: "us-east-1",
+                                                   accountID: "121212121212", roleName: "AnalyticsWarehouseQuarterlyReportingReadOnlyAccessRole", ssoSessionName: longSession)
+            let longConsole = AWSProfileDescriptor(name: "break-glass-administrator-console-login-for-the-payments-organization", kind: "login",
+                                                   loginSession: "arn:aws:sts::343434343434:assumed-role/OrganizationAccountAccessRoleForPayments/first.last@example.com")
+            var longSSO = sso("signedIn", end: time + 89 * 86400 + 23 * 3600 + 59 * 60, source: "custom")
+            longSSO["name"] = longSession; longSSO["profileIds"] = [longProfile.id]; longSSO["start"] = ["profileId": longProfile.id]
+            var longLogin = console("signedOut"); longLogin["id"] = longConsole.id; longLogin["name"] = longConsole.name
+            longLogin["profileIds"] = [longConsole.id]; longLogin["start"] = ["profileId": longConsole.id]; longLogin["endedAt"] = time - 40 * 86400
+            view.catalog = ["profiles": try [object(longProfile), object(longConsole)], "configuredProfileIDs": [longProfile.id, longConsole.id],
+                            "accounts": try [account(longProfile)], "installed": [[String: Any]](), "sources": [longProfile.id, longConsole.id],
+                            "sourceChecks": [longProfile.id: ["state": "accessDenied", "checkedAt": time - 60]],
+                            "signIns": [longSSO, longLogin], "configWritable": true, "configIssue": ""]
+            view.disclosureStore.setExpanded(sessionID, false); view.rowsSignature = ""; view.render()
+            try check(attention(longSession)?.stringValue == "1 profile needs attention", "long-name fixture rolls up attention")
+            try checkLayout(600, height: 520)
+            snapshot("long-names-minimum-collapsed", size: NSSize(width: 600, height: 520))
+            view.disclosureStore.setExpanded(sessionID, true); view.rowsSignature = ""; view.render()
+            try checkLayout(600, height: 520)
+            try check(headers().count == 2 && profileRows().count == 1 && headerField("aws-session-name", longSession)?.toolTip == longSession, "long names keep their full text in a tooltip")
+            snapshot("long-names-minimum", size: NSSize(width: 600, height: 520))
+            try check(view.panel.minSize.width == 600 && view.panel.minSize.height == 520, "the smallest window is the one checked")
+
             // Older execution Macs do not publish sign-ins. Rows keep their own
             // sign-in, and nothing is derived from the old session list.
             view.catalog = base
             view.catalog["ssoSessions"] = [["id": sessionID, "name": "workspace-sso", "startURL": "https://example.awsapps.com/start", "profileIds": [engineering.id, production.id], "state": "signedOut"]]
             view.render()
             try check(headers().isEmpty && profileRows().count == 9 && view.list.arrangedSubviews.allSatisfy { $0.identifier?.rawValue != "aws-group-heading" }, "without sign-ins the list is flat")
-            try check(primary("production")?.title == "Sign In" && primary("engineering") == nil, "fallback rows keep direct sign-in and no Share button")
+            try check(primary("production")?.title == "Sign In" && !buttonTitles(view.list).contains { $0.hasPrefix("Share") }, "fallback rows keep direct sign-in and no Share button")
+            // An older service does not check by itself, so an unchecked row
+            // keeps the check that still works there.
+            try check(primary("engineering")?.title == "Check Access" && primary("engineering")?.isEnabled == true && (try statusText("engineering")) == "Not checked" && primary(consoleTitle)?.title == "Check Access", "an unchecked fallback row offers its check")
+            primary("engineering")?.performClick(nil)
+            try check(requested.last?.0 == "aws.check" && requested.last?.1["profileId"] as? String == engineering.id && requested.last?.1["manual"] as? Bool == true, "fallback check routing")
+            view.catalog["sourceChecks"] = [engineering.id: ["state": "checking"]]; view.render()
+            try check(primary("engineering") == nil && (try statusText("engineering")) == "Checking…", "a running fallback check shows progress, not a second button")
+            view.catalog["sourceChecks"] = base["sourceChecks"]; view.render()
+            try check(view.subtitle.stringValue == "Manage profiles for commands on This Mac. Existing profiles are detected automatically.", "an older service is not described as checking automatically")
             primary("production")?.performClick(nil)
             try check(requested.last?.0 == "aws.signIn.start" && requested.last?.1["profileId"] as? String == production.id && requested.last?.1["enroll"] as? Bool == false, "fallback sign-in routing never starts sharing")
             try check(try statusText("production") == "Ready · Sign in to keep renewal working", "fallback keeps renewal warning")
@@ -728,12 +787,13 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
                 try check(profileRows(embedded).count == 8 && headers(embedded).count == 2, "embedded fixture rows at width \(width)")
                 for row in profileRows(embedded) + headers(embedded) {
                     let session = row.identifier?.rawValue == "aws-session-row"
-                    guard let name = descendant(row, session ? "aws-session-state" : "aws-profile-name") as? NSTextField,
-                          let state = descendant(row, session ? "aws-session-detail" : "aws-profile-state") as? NSTextField,
+                    guard let name = descendant(row, session ? "aws-session-name" : "aws-profile-name") as? NSTextField,
+                          let kind = descendant(row, session ? "aws-session-kind" : "aws-profile-identity") as? NSTextField,
+                          let state = descendant(row, session ? "aws-session-state" : "aws-profile-state") as? NSTextField,
                           let more = descendant(row, session ? "aws-session-actions" : "aws-profile-actions") else { return false }
                     let n = rect(name), d = rect(state), m = rect(more)
                     try check(n.width >= 140 && n.maxX <= m.minX - 8 && m.maxX <= clip.maxX + 1 && n.minX >= clip.minX - 1 && !n.intersects(d), "embedded columns fit at width \(width)")
-                    try check(name.maximumNumberOfLines == 1 && state.maximumNumberOfLines == 1, "embedded text stays on one line at width \(width)")
+                    try check(name.maximumNumberOfLines == 1 && kind.maximumNumberOfLines == 1 && state.maximumNumberOfLines == 1 && !rect(kind).intersects(n) && !rect(kind).intersects(d), "embedded text stays on one line at width \(width)")
                     if let primary = descendant(row, session ? "aws-session-primary" : "aws-profile-primary") as? NSButton {
                         let a = rect(primary)
                         try check(n.maxX <= a.minX - 8 && d.maxX <= a.minX - 8 && a.maxX <= m.minX - 4, "embedded action column at width \(width)")
@@ -745,10 +805,14 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
                         try check(!rect(toggle).intersects(d) && rect(toggle).maxX <= m.minX && rect(toggle).minX >= clip.minX - 1, "embedded disclosure geometry at width \(width)")
                     }
                 }
+                for caption in embedded.list.arrangedSubviews.compactMap({ $0 as? NSStackView }).flatMap(\.arrangedSubviews).compactMap({ $0 as? NSTextField }) where caption.stringValue.contains("“about”") {
+                    try check(caption.intrinsicContentSize.width <= clip.width - 12 && caption.frame.height <= 17, "the embedded estimate note fits on one line at width \(width)")
+                }
                 let addRect = embedded.addButton.convert(embedded.addButton.bounds, to: embedded.view), sharingRect = embedded.sharingButton.convert(embedded.sharingButton.bounds, to: embedded.view)
                 try check(embedded.view.bounds.contains(addRect) && !addRect.intersects(sharingRect) && !addRect.intersects(clip), "embedded Add sits in the footer at width \(width)")
             }
-            try check(abs((header(ssoTitle, embedded)?.frame.height ?? 0) - 108) < 1 && abs((header(consoleTitle, embedded)?.frame.height ?? 0) - 84) < 1, "sign-in headers use fixed compact heights")
+            try check(abs((header(ssoTitle, embedded)?.frame.height ?? 0) - 102) < 1 && abs((header(consoleTitle, embedded)?.frame.height ?? 0) - 74) < 1, "sign-in headers use fixed compact heights")
+            try check(embedded.subtitle.stringValue == "AWS profiles are available across tabs on This Mac. Access is checked automatically.", "embedded scope says access is checked automatically")
             embedded.applyStatusSnapshot(["catalog": base, "state": "ready", "stale": false])
             var healthyEmbedded = base
             healthyEmbedded["sourceChecks"] = [production.id: ["state": "ready", "expiresAt": expiration]]
@@ -828,6 +892,8 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             try check(remote.subtitle.stringValue.contains("Office Mac") && remote.sharingButton.isHidden, "remote scope has no local sharing page")
             try check(everyMenuTitle(remote) == ["Sign In on This Mac…"] && remote.addButton.isHidden, "a view-only remote Mac offers no remote actions and no Add")
             try check(primary("production", in: remote)?.title == "Sign In Here…", "remote fallback row offers sign-in on This Mac")
+            try check(primary("engineering", in: remote) == nil && (try statusText("engineering", in: remote)) == "Not checked · update TerminalDB on Office Mac"
+                      && (try statusField("engineering", in: remote)).toolTip?.contains("does not check access automatically") == true, "a view-only older Mac explains that it needs updating")
             var remoteManaged = 0, remoteReplies: [[String: Any]] = []
             remote.manageForTesting = { _, _ in remoteManaged += 1 }
             remote.request("aws.signIn.start", ["profileId": production.id]); remote.request("aws.check", ["profileId": production.id])
@@ -854,7 +920,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             remote.requestLocalSignIn(engineering.id)
             try check(localSignInTargets.count == 3, "a signed-in remote sign-in never starts a sign-in here")
             remote.applyStatusSnapshot(["catalog": signedCatalog(healthy), "state": "ready", "stale": false])
-            try check(header(ssoTitle, remote) != nil && headerButton(ssoTitle, remote) == nil && headerText("aws-session-state", ssoTitle, remote) == "Signed in · 3 h 12 min left", "a signed-in remote sign-in shows its time left without a button")
+            try check(header(ssoTitle, remote) != nil && headerButton(ssoTitle, remote) == nil && headerText("aws-session-state", ssoTitle, remote).hasPrefix("Signed in · 3 h 12 min left") && headerField("aws-session-state", ssoTitle, remote)?.toolTip?.contains("Session Length") != true, "a signed-in remote sign-in shows its time left without a button")
             var healthyRemote = base; healthyRemote["sourceChecks"] = [production.id: ["state": "ready"]]
             remote.applyStatusSnapshot(["catalog": healthyRemote, "state": "ready", "stale": false])
             try check(primary("production", in: remote) == nil, "healthy remote access does not invite login because cached SSO metadata is expired")
@@ -917,6 +983,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
                 "allowedOperations": ["aws.check", "aws.refresh", "aws.use", "aws.source.enable", "aws.remove", "aws.signIn.start", "aws.sync.now",
                                       "aws.signIn.save", "aws.signIn.delete", "aws.profile.add", "aws.profile.update", "aws.profile.delete", "aws.console.add", "aws.sso.directory", "aws.session.configure"]]
             controlled.applyStatusSnapshot(["catalog": base, "state": "ready", "stale": false, "capabilities": capabilities])
+            try check(primary("engineering", in: controlled)?.title == "Check Access" && (try statusText("engineering", in: controlled)) == "Not checked", "a controlled older Mac keeps the check its allowlist permits")
             controlled.request("aws.check", ["profileId": engineering.id, "manual": true]); controlled.request("aws.refresh", ["profileId": production.id, "manual": true])
             controlled.request("aws.source.enable", ["profileId": engineering.id])
             controlled.install(AWSProfilePresentation.rows(catalog: base).first { $0.id == incoming.id }!)
@@ -1216,18 +1283,22 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         return view
     }
 
+    // True when the execution Mac's service checks access without being
+    // asked, which it does once it publishes sign-ins.
+    private var checksItself: Bool { catalog["signIns"] is [[String: Any]] }
+
     private func updateSubtitle() {
         if embedded {
             let sharing = tabs.selectedSegment == 1
             subtitle.stringValue = sharing ? "Choose paired Macs for AWS sharing. Approval is required on both Macs."
-                : "AWS profiles are available across tabs on " + workstationName + "."
+                : "AWS profiles are available across tabs on " + workstationName + "." + (checksItself ? " Access is checked automatically." : "")
             pageTitle.stringValue = sharing ? "AWS Sharing" : ""
             pageHeader.isHidden = !sharing; backButton.isHidden = !sharing
             sharingButton.isHidden = !isLocalWorkstation || sharing
             helpButton.isHidden = false
         } else {
             subtitle.stringValue = tabs.selectedSegment == 0
-                ? "Manage profiles for commands on This Mac. Existing profiles are detected automatically."
+                ? "Manage profiles for commands on This Mac. " + (checksItself ? "Access is checked automatically." : "Existing profiles are detected automatically.")
                 : "Choose which paired Macs may exchange selected AWS access. Approval is required on both Macs."
         }
     }
@@ -1334,7 +1405,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
                     // a change in either redraws the list.
                     "signInText": (AWSSignInPresentation.signIns(catalog: catalog) ?? []).map { signIn -> String in
                         let summary = signIn.summary(profileCount: signIn.profileIDs.count, now: now)
-                        return signIn.id + "|" + summary.status + "|" + summary.detail + "|" + (isExpanded(signIn) ? "open" : "closed")
+                        return signIn.id + "|" + summary.brief + "|" + summary.detail + "|" + (isExpanded(signIn) ? "open" : "closed")
                     },
                     "error": actionError ?? "", "awsPeers": peerState["awsPeers"] ?? []]
         }
@@ -1448,6 +1519,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         addButton.isHidden = !canManageProfiles || tabs.selectedSegment == 1 || empty
         addButton.isEnabled = !pending && canMutate && configWritable
         addButton.toolTip = configWritable ? "Add an AWS sign-in or a console-login profile." : configIssue
+        updateSubtitle()
     }
 
     // Buttons only, and only for real work. Sharing lives in the row's menu,
@@ -1590,32 +1662,66 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         func result(_ text: String, _ attention: Bool, fromSignIn: Bool = false) -> ProfileStatus {
             .init(text: text, attention: attention, fromSignIn: fromSignIn, tooltip: ([text] + notes).joined(separator: "\n"))
         }
+        // Under a sign-in the service checks by itself, a profile is never
+        // left unexplained: the note says why no check button is needed.
+        let automatic = signIn.map { $0.checksAutomatically && item.hasLocalProfile && !item.isInstalled } ?? false
+        if signIn != nil { notes.append(Self.automaticCheckNote) }
         let ownWork: [AWSProfileRowAction] = [.useSharedAccess, .syncNow, .review, .signingIn]
-        if let signIn, signIn.needsSignIn(now: now), !(presentation.primaryAction.map(ownWork.contains) ?? false) {
+        if let signIn, signIn.state == "signedOut", !(presentation.primaryAction.map(ownWork.contains) ?? false) {
             if let end = accessEnd(item, source: source) { return result("Access until " + AWSSignInPresentation.moment(end, now: now), true, fromSignIn: true) }
+            if check.state == "notChecked" && (item.hasLocalProfile || source) { return result("Checked after sign-in", false, fromSignIn: true) }
             if item.hasLocalProfile || source { return result("Signed out · sign in above to renew", true, fromSignIn: true) }
         }
         let signedIn = signIn.map { !$0.needsSignIn(now: now) } ?? false
         var text = presentation.availabilityText
         switch presentation.primaryAction {
         case .signingIn: text = "Signing in…"
-        case .refreshing: text = "Checking access…"
+        case .refreshing: text = "Checking…"
         case .ready: text = text.isEmpty ? "Ready" : "Ready · " + text
         case .accessDenied: text = "Access denied · AWS refused this account or role"
         case .checkFailed: text = "Couldn’t check access · TerminalDB will try again"
         case .networkUnavailable: text = "Can’t reach AWS · waiting for internet"
         default: break
         }
+        if text == "Checking access…" { text = "Checking…" }
         if text == "Not checked" {
             // The AWS CLI fetches an unshared profile's credentials on demand,
             // so a passed check stays good while its sign-in lasts.
             let onDemand = item.hasLocalProfile && !item.isInstalled && !source
-            text = signedIn && onDemand && check.state == "ready" ? "Ready" : "Not checked yet"
+            if automatic {
+                // No result yet means the check is queued or running.
+                text = onDemand && check.state == "ready" ? "Ready" : "Checking…"
+            } else if signIn != nil {
+                text = "Checked after sign-in"
+            } else if offersCheck(item, presentation: presentation, source: source, signIn: signIn) {
+                text = "Not checked"
+            } else if signInRows == nil && !isLocalWorkstation {
+                // An older TerminalDB there neither checks by itself nor lets
+                // this Mac ask it to.
+                text = "Not checked · update TerminalDB on " + workstationName
+                notes.insert("The TerminalDB on " + workstationName + " is older and does not check access automatically. Update it there, or check this profile on that Mac.", at: 0)
+            } else {
+                text = "Not checked yet"
+            }
         }
         if signIn != nil, text.contains("Sign in") || text == "Sign-in needed" {
             text = "Renewal paused · " + (signedIn ? "reauthenticate above" : "sign in above")
         }
         return result(text, presentation.needsAttention)
+    }
+
+    private static let automaticCheckNote = "TerminalDB checks access automatically while you are signed in."
+
+    // A profile outside any sign-in the service checks by itself (an older
+    // execution Mac, mostly) keeps the manual check that still works there.
+    private func offersCheck(_ item: AWSProfilePresentation, presentation: AWSProfileRowState, source: Bool, signIn: AWSSignInPresentation?) -> Bool {
+        guard signIn == nil, presentation.availabilityText == "Not checked", item.hasLocalProfile || source,
+              item.sourceCheck.state != "checking" else { return false }
+        return allows(source ? "aws.refresh" : "aws.check")
+    }
+
+    private func checkAccess(_ item: AWSProfilePresentation, source: Bool) {
+        request(source ? "aws.refresh" : "aws.check", ["profileId": item.id, "manual": true])
     }
 
     private func moreButton(_ menu: NSMenu, label: String) -> NSButton {
@@ -1698,21 +1804,29 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         let summary = signIn.summary(profileCount: members.count, now: now, identity: identity, countInDetail: false)
         let name = console?.item.name ?? signIn.title
         let row = NSView(); row.identifier = .init("aws-session-row"); row.translatesAutoresizingMaskIntoConstraints = false
-        let title = NSTextField(labelWithString: signIn.isSSO ? name.uppercased() : name)
-        title.font = .systemFont(ofSize: 11, weight: .semibold); title.textColor = .secondaryLabelColor
+        // Every sign-in reads the same way, and the same way as a profile:
+        // its name, what it is, then its state with the time left.
+        let title = NSTextField(labelWithString: name)
+        title.font = .systemFont(ofSize: 14, weight: .semibold)
         title.identifier = .init("aws-session-name")
-        title.toolTip = signIn.isSSO ? [signIn.portal, signIn.region].filter { !$0.isEmpty }.joined(separator: " · ") : "Console login profile " + name
-        let state = NSTextField(labelWithString: summary.status)
-        state.font = .systemFont(ofSize: 14, weight: .semibold)
+        let detail = NSTextField(labelWithString: signIn.kindLine(identity: identity))
+        detail.font = .systemFont(ofSize: 12); detail.textColor = .secondaryLabelColor
+        detail.identifier = .init("aws-session-kind")
+        detail.toolTip = signIn.isSSO ? "IAM Identity Center sign-in" + ([signIn.portal, signIn.region].filter { !$0.isEmpty }.isEmpty ? "" : ": " + [signIn.portal, signIn.region].filter { !$0.isEmpty }.joined(separator: " · "))
+            : "Console login profile " + name
+        let state = NSTextField(labelWithString: summary.brief.isEmpty ? summary.status : summary.brief)
+        state.font = .systemFont(ofSize: 12, weight: .medium)
         state.textColor = summary.needsAttention ? .systemOrange : .labelColor
         state.identifier = .init("aws-session-state")
-        let detail = NSTextField(labelWithString: summary.detail)
-        detail.font = .systemFont(ofSize: 12); detail.textColor = .secondaryLabelColor
-        detail.identifier = .init("aws-session-detail")
+        // The full sentence, why an end time may be approximate, and that
+        // access is checked without being asked.
+        var explanation = [summary.detail]
         if signIn.state == "signedIn", signIn.expectedEnd != nil, signIn.endIsEstimate {
-            detail.toolTip = "This end time is an estimate. AWS does not report when a session ends, so TerminalDB times it from your last sign-in, using a session length of " + AWSSignInPresentation.length(signIn.duration) + "."
-                + (isLocalWorkstation && signIn.canConfigure ? " If that is not what your AWS administrator set, change Session Length in the actions menu." : "")
+            explanation.append("This end time is an estimate. AWS does not report when a session ends, so TerminalDB times it from your last sign-in, using a session length of " + AWSSignInPresentation.length(signIn.duration) + "."
+                + (isLocalWorkstation && signIn.canConfigure ? " If that is not what your AWS administrator set, change Session Length in the actions menu." : ""))
         }
+        explanation.append(signIn.state == "signedOut" ? "TerminalDB checks each profile after you sign in." : Self.automaticCheckNote)
+        state.toolTip = explanation.filter { !$0.isEmpty }.joined(separator: "\n\n")
         // The fourth line: the profile count that discloses the profiles, and
         // what needs attention while they are hidden.
         let needing = members.filter(\.needsAttention)
@@ -1817,20 +1931,22 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         for child in [title, state, detail, actionView, more, divider] + fourth { child.translatesAutoresizingMaskIntoConstraints = false; row.addSubview(child) }
         let hasFourth = disclosure != nil || !notice.isEmpty
         var constraints = [
-            row.heightAnchor.constraint(equalToConstant: hasFourth ? 108 : 84),
+            // The first three lines match a profile row exactly, so names,
+            // states and buttons line up down the whole list.
+            row.heightAnchor.constraint(equalToConstant: hasFourth ? 102 : 74),
             more.trailingAnchor.constraint(equalTo: row.trailingAnchor), more.widthAnchor.constraint(equalToConstant: 28),
-            more.heightAnchor.constraint(equalToConstant: 28), more.centerYAnchor.constraint(equalTo: state.centerYAnchor),
+            more.heightAnchor.constraint(equalToConstant: 28), more.topAnchor.constraint(equalTo: row.topAnchor, constant: 23),
             actionView.trailingAnchor.constraint(equalTo: more.leadingAnchor, constant: -6), actionView.widthAnchor.constraint(equalToConstant: profileActionWidth),
-            actionView.heightAnchor.constraint(equalToConstant: 28), actionView.centerYAnchor.constraint(equalTo: state.centerYAnchor),
+            actionView.heightAnchor.constraint(equalToConstant: 28), actionView.topAnchor.constraint(equalTo: row.topAnchor, constant: 23),
             title.leadingAnchor.constraint(equalTo: row.leadingAnchor), title.trailingAnchor.constraint(equalTo: actionView.leadingAnchor, constant: -12),
-            title.topAnchor.constraint(equalTo: row.topAnchor, constant: 14), title.heightAnchor.constraint(equalToConstant: 14),
-            state.leadingAnchor.constraint(equalTo: row.leadingAnchor), state.trailingAnchor.constraint(equalTo: title.trailingAnchor),
-            state.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 4), state.heightAnchor.constraint(equalToConstant: 18),
+            title.topAnchor.constraint(equalTo: row.topAnchor, constant: 10), title.heightAnchor.constraint(equalToConstant: 18),
             detail.leadingAnchor.constraint(equalTo: row.leadingAnchor), detail.trailingAnchor.constraint(equalTo: title.trailingAnchor),
-            detail.topAnchor.constraint(equalTo: state.bottomAnchor, constant: 3), detail.heightAnchor.constraint(equalToConstant: 16),
+            detail.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 3), detail.heightAnchor.constraint(equalToConstant: 16),
+            state.leadingAnchor.constraint(equalTo: row.leadingAnchor), state.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+            state.topAnchor.constraint(equalTo: detail.bottomAnchor, constant: 3), state.heightAnchor.constraint(equalToConstant: 16),
             divider.leadingAnchor.constraint(equalTo: row.leadingAnchor), divider.trailingAnchor.constraint(equalTo: row.trailingAnchor),
             divider.bottomAnchor.constraint(equalTo: row.bottomAnchor), divider.heightAnchor.constraint(equalToConstant: 1),
-            attention.heightAnchor.constraint(equalToConstant: 16), attention.topAnchor.constraint(equalTo: detail.bottomAnchor, constant: 7),
+            attention.heightAnchor.constraint(equalToConstant: 16), attention.topAnchor.constraint(equalTo: state.bottomAnchor, constant: 8),
             attention.trailingAnchor.constraint(lessThanOrEqualTo: title.trailingAnchor)
         ]
         if let disclosure {
@@ -1924,13 +2040,19 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             caption = remoteRequiresControl ? "Take Control to manage profiles on " + workstationName + ". Sign-in opens on This Mac."
                 : "Profiles run on " + workstationName + ". Browser sign-in opens on This Mac."
         } else if signIns.contains(where: { $0.isSSO && $0.endIsEstimate }) {
-            caption = "TerminalDB checks access automatically. AWS does not report when an SSO session ends, so times marked “about” are measured from your last sign-in."
+            // Short enough for one line at the narrowest width. The state
+            // line's tooltip gives the full reason.
+            caption = "Times marked “about” are measured from your last sign-in."
         } else if signInRows != nil {
-            caption = "TerminalDB checks access automatically."
+            caption = ""
         } else {
             caption = "Managed access renews automatically when connected."
         }
-        addRow(NSStackView(views: [label(caption)]))
+        if !caption.isEmpty {
+            let note = NSStackView(views: [label(caption)])
+            note.edgeInsets = NSEdgeInsets(top: 8, left: 0, bottom: 4, right: 0)
+            addRow(note)
+        }
     }
 
     private func profileRow(_ model: ProfileRowModel, grouped: Bool) -> NSView {
@@ -1958,7 +2080,13 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         state.textColor = model.status.attention ? .systemOrange : (ready ? .labelColor : .secondaryLabelColor)
         identity.toolTip = presentation.authenticationTooltip
         state.toolTip = model.status.tooltip
-        let primary = model.actions.lazy.compactMap { self.profileButton($0, item: item) }.first
+        var primary = model.actions.lazy.compactMap { self.profileButton($0, item: item) }.first
+        if primary == nil, !grouped, offersCheck(item, presentation: presentation, source: model.source, signIn: nil) {
+            let check = button("Check Access") { [weak self] in self?.checkAccess(item, source: model.source) }
+            check.setAccessibilityLabel("Check access for " + item.name)
+            check.toolTip = "Asks AWS whether this profile works now. This does not open a browser."
+            primary = check
+        }
         primary?.identifier = .init("aws-profile-primary")
         let menu = NSMenu(); menu.autoenablesItems = false; menu.delegate = self
         addProfileMenuItems(item, source: model.source, to: menu)

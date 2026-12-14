@@ -316,6 +316,8 @@ struct AWSSignInSummary: Equatable {
     var detail: String
     var needsAttention: Bool
     var action: AWSSignInAction
+    // The state and its time on one line, for a sign-in's header.
+    var brief: String = ""
 }
 
 struct AWSSignInPresentation {
@@ -393,6 +395,16 @@ struct AWSSignInPresentation {
         }
     }
 
+    /// What kind of sign-in this is, and where it signs in. `identity`
+    /// describes a console-login profile (account and principal).
+    func kindLine(identity: String = "") -> String {
+        let parts = isSSO ? ["SSO", name.isEmpty ? region : portal] : ["Console login", identity.isEmpty ? detail : identity]
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// True while the service checks this sign-in's profiles by itself.
+    var checksAutomatically: Bool { state == "signedIn" || state == "unknown" }
+
     /// Seconds until the known or estimated end. Nil when no end is known.
     func remaining(now: Date = Date()) -> Double? { expectedEnd.map { $0 - now.timeIntervalSince1970 } }
 
@@ -418,26 +430,31 @@ struct AWSSignInPresentation {
         func joined(_ parts: [String]) -> String { parts.filter { !$0.isEmpty }.joined(separator: " · ") }
         switch state {
         case "signingIn":
-            return .init(status: "Signing in…", detail: "Finish signing in in your browser.", needsAttention: false, action: .cancel)
+            return .init(status: "Signing in…", detail: "Finish signing in in your browser.", needsAttention: false, action: .cancel,
+                         brief: "Signing in… · finish in your browser")
         case "signedOut":
             let ended = endedAt.map { "Ended " + Self.moment($0, now: now) + ". " } ?? ""
-            return .init(status: "Signed out", detail: ended + renew, needsAttention: true, action: .signIn)
+            return .init(status: "Signed out", detail: ended + renew, needsAttention: true, action: .signIn,
+                         brief: "Signed out" + (endedAt.map { " · ended " + Self.moment($0, now: now) } ?? ""))
         case "signedIn":
             guard let end = expectedEnd, let left = remaining(now: now) else {
-                return .init(status: "Signed in", detail: joined([covers, "End time appears after your next sign-in"]), needsAttention: false, action: .reauthenticate)
+                return .init(status: "Signed in", detail: joined([covers, "End time appears after your next sign-in"]), needsAttention: false, action: .reauthenticate, brief: "Signed in")
             }
             let about = endIsEstimate ? "about " : ""
             if left <= 0 {
                 let keep = !isSSO ? renew : profileCount == 0 ? "Sign in again to continue." : "Sign in to keep " + count + " renewing."
                 return endIsEstimate
-                    ? .init(status: "Session may have ended", detail: "Expected to end " + about + Self.moment(end, now: now) + ". " + keep, needsAttention: true, action: .signIn)
-                    : .init(status: "Session ended", detail: "Ended " + Self.moment(end, now: now) + ". " + renew, needsAttention: true, action: .signIn)
+                    ? .init(status: "Session may have ended", detail: "Expected to end " + about + Self.moment(end, now: now) + ". " + keep, needsAttention: true, action: .signIn,
+                            brief: "Session may have ended · expected " + about + Self.moment(end, now: now))
+                    : .init(status: "Session ended", detail: "Ended " + Self.moment(end, now: now) + ". " + renew, needsAttention: true, action: .signIn,
+                            brief: "Session ended · " + Self.moment(end, now: now))
             }
             return .init(status: "Signed in · " + Self.remaining(left) + " left",
                          detail: joined(["Until " + about + Self.moment(end, now: now), covers]),
-                         needsAttention: left < Self.endingSoon, action: .reauthenticate)
+                         needsAttention: left < Self.endingSoon, action: .reauthenticate,
+                         brief: "Signed in · " + Self.remaining(left) + " left · until " + about + Self.moment(end, now: now))
         default:
-            return .init(status: "Sign-in status unknown", detail: renew, needsAttention: true, action: .signIn)
+            return .init(status: "Sign-in status unknown", detail: renew, needsAttention: true, action: .signIn, brief: "Sign-in status unknown")
         }
     }
 
