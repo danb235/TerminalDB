@@ -184,9 +184,26 @@ public final class TDBAWSProfileEditorTests: NSObject {
                 content.layoutSubtreeIfNeeded()
                 try check(abs(sheet.contentRect(forFrameRect: sheet.frame).width - 440) < 1 && content.bounds.height >= 100, "sheet fits the narrow Accounts width: " + name)
                 try check(fixture.editor.primary.keyEquivalent == "\r" && fixture.editor.cancel.keyEquivalent == "\u{1b}", "Return and Escape: " + name)
+                var placed: [(NSControl, NSRect)] = []
                 for view in allSubviews(content) where !view.isHiddenOrHasHiddenAncestor {
                     guard let control = view as? NSControl, !(control is NSScroller) else { continue }
-                    let frame = control.convert(control.bounds, to: content)
+                    var frame = control.convert(control.bounds, to: content)
+                    // Rows scrolled out of view are not on screen: compare only what the list shows.
+                    if let clip = control.enclosingScrollView?.contentView { frame = frame.intersection(clip.convert(clip.bounds, to: content)) }
+                    if frame.isNull || frame.isEmpty { continue }
+                    for (other, otherFrame) in placed where !control.isDescendant(of: other) && !other.isDescendant(of: control) {
+                        let overlap = frame.intersection(otherFrame)
+                        try check(overlap.isNull || overlap.width < 1 || overlap.height < 1, "controls do not overlap: " + name)
+                    }
+                    placed.append((control, frame))
+                    if let text = control as? NSTextField, !text.stringValue.isEmpty, let cell = text.cell, !text.isEditable || text is AWSEditorNameField {
+                        let truncates = [.byTruncatingTail, .byTruncatingMiddle, .byTruncatingHead].contains(cell.lineBreakMode)
+                        let needed = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: text.bounds.width, height: 10_000))
+                        let cut = needed.width > text.bounds.width + 1.5
+                        try check(needed.height <= text.bounds.height + 1.5 && (!cut || truncates), "text is never clipped without an ellipsis: " + name)
+                        if cut { try check(text.toolTip?.isEmpty == false, "shortened text keeps its whole value in a tooltip: " + name) }
+                    }
+                    if let popup = control as? NSPopUpButton { try check(popup.toolTip == popup.titleOfSelectedItem, "a pop-up shows its whole choice in a tooltip: " + name) }
                     if control.enclosingScrollView == nil {
                         try check(frame.minX >= -0.5 && frame.maxX <= content.bounds.maxX + 0.5 && frame.minY >= -0.5 && frame.maxY <= content.bounds.maxY + 0.5, "control stays inside the sheet: " + name)
                     }
@@ -238,10 +255,10 @@ public final class TDBAWSProfileEditorTests: NSObject {
             fixture.type(editor.signInNameField, "acme"); fixture.type(editor.ssoRegionBox, "Virginia")
             try check(!editor.primary.isEnabled && editor.message.stringValue == Logic.regionRule, "an invalid region is explained inline")
             fixture.type(editor.ssoRegionBox, "eu-west-1"); fixture.type(editor.urlField, "acme.awsapps.com/start/#/")
-            fixture.replies["aws.signIn.save"] = ["error": "The AWS configuration changed. Try again."]
+            fixture.replies["aws.signIn.save"] = ["error": "The AWS configuration changed while saving. Try again; your edits were kept."]
             editor.primaryClicked(nil)
             try check(fixture.sent.count == 1 && fixture.sent[0].0 == "aws.signIn.save" && same(fixture.sent[0].1, ["name": "acme", "startURL": "https://acme.awsapps.com/start", "region": "eu-west-1"]), "save sends the normalized sign-in")
-            try check(editor.step == .sso && editor.message.stringValue == "The AWS configuration changed. Try again." && editor.primary.isEnabled && editor.signInNameField.stringValue == "acme" && editor.urlField.stringValue == "https://acme.awsapps.com/start" && fixture.changed == 0, "a service error stays in the sheet with everything typed")
+            try check(editor.step == .sso && editor.message.stringValue == "Another program changed the AWS configuration file while TerminalDB was saving, so nothing was written. What you entered is still here. Click Continue to try again." && editor.primary.isEnabled && editor.signInNameField.stringValue == "acme" && editor.urlField.stringValue == "https://acme.awsapps.com/start" && fixture.changed == 0, "a service error stays in the sheet with everything typed")
             try inspect(fixture, "add-sso-error")
             let newID = String(repeating: "c", count: 64)
             let newSignIn: [String: Any] = ["id": newID, "kind": "sso", "name": "acme", "detail": "acme.awsapps.com", "startURL": "https://acme.awsapps.com/start",
@@ -253,7 +270,7 @@ public final class TDBAWSProfileEditorTests: NSObject {
             editor.primaryClicked(nil)
             fixture.catalog = saved
             try check(fixture.sent.map(\.0) == ["aws.signIn.save", "aws.signIn.save", "aws.signIn.start"] && same(fixture.sent[2].1, ["ssoSession": "acme"]), "sign-in starts with the new sign-in's start payload")
-            try check(editor.step == .waiting && editor.waitingLabel.stringValue == "Finish signing in in your browser…" && editor.primary.isHidden && editor.cancel.title == "Cancel" && fixture.changed >= 1, "the browser wait is shown")
+            try check(editor.step == .waiting && editor.waitingLabel.stringValue == "Complete the sign-in in your browser…" && editor.primary.isHidden && editor.cancel.title == "Cancel" && fixture.changed >= 1, "the browser wait is shown")
             try inspect(fixture, "add-waiting")
             fixture.setSignIn(newID) { $0["state"] = "signingIn" }; editor.waitTick()
             try check(editor.step == .waiting, "a running sign-in keeps waiting")
@@ -329,7 +346,7 @@ public final class TDBAWSProfileEditorTests: NSObject {
             try check(same(fixture.sent.last?.1, ["name": "sandbox", "region": "us-west-2"]) && fixture.sent.last?.0 == "aws.console.add" && editor.step == .console && editor.message.stringValue.contains("too old") && editor.consoleNameField.stringValue == "sandbox", "a console error stays in the sheet")
             fixture.replies["aws.console.add"] = ["accepted": true, "signInAttempt": attempt, "profileName": "sandbox"]
             editor.primaryClicked(nil)
-            try check(editor.step == .waiting && fixture.count("aws.console.add") == 2 && editor.waitingLabel.stringValue == "Finish signing in in your browser…", "console sign-in shows the same browser wait")
+            try check(editor.step == .waiting && fixture.count("aws.console.add") == 2 && editor.waitingLabel.stringValue == "Complete the sign-in in your browser…", "console sign-in shows the same browser wait")
             // It fails once: the retry signs in to the created profile.
             let sandboxID = String(repeating: "d", count: 64)
             fixture.catalog["signIns"] = (base["signIns"] as! [[String: Any]]) + [["id": sandboxID, "kind": "console", "name": "sandbox", "detail": "", "profileIds": [sandboxID], "state": "signingIn", "editable": true, "start": ["profileId": sandboxID]]]
@@ -369,6 +386,13 @@ public final class TDBAWSProfileEditorTests: NSObject {
             admin.check.performClick(nil)
             try check(admin.isChecked && !admin.field.isHidden && editor.primary.title == "Add 1 Profile" && editor.primary.isEnabled && editor.profilesRegionBox.stringValue == "us-west-2", "checking a pair reveals its name and enables Add")
             try inspect(fixture, "directory-list")
+            editor.sheet?.contentView?.layoutSubtreeIfNeeded()
+            try check((admin.field.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 100)).width ?? 10_000) <= admin.field.bounds.width && admin.field.bounds.width > 168 && admin.field.toolTip == admin.name, "the whole suggested profile name is visible in a field that takes the row's free width")
+            try check(abs(admin.field.convert(admin.field.bounds, to: admin.view).maxX - admin.view.bounds.maxX) < 1 && admin.field.cell?.lineBreakMode == .byTruncatingMiddle && admin.field.cell?.isScrollable == false, "an idle name field ends at the row edge and shortens with an ellipsis")
+            _ = admin.field.becomeFirstResponder()
+            try check(admin.field.cell?.isScrollable == true, "a name field scrolls while it is edited")
+            admin.field.textDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: { let text = NSTextView(); text.string = admin.field.stringValue; return text }(), userInfo: ["NSTextMovement": NSTextMovement.other.rawValue]))
+            try check(admin.field.cell?.isScrollable == false && admin.field.cell?.lineBreakMode == .byTruncatingMiddle, "a name field shows an ellipsis again after editing")
             readOnly.check.performClick(nil); fixture.type(readOnly.field, "acme-prod-administrator-access")
             try check(!editor.primary.isEnabled && editor.message.stringValue.contains("More than one selected profile"), "two selected profiles cannot share a name")
             fixture.type(readOnly.field, "production")
@@ -583,7 +607,7 @@ public final class TDBAWSProfileEditorTests: NSObject {
             editor.waitTick()
             try check(editor.step == .waiting, "one idle reading is not yet a failure")
             fixture.now = fixture.now.addingTimeInterval(1); editor.waitTick()
-            try check(editor.step == .sso && editor.message.stringValue.hasPrefix("AWS sign-in did not finish. Try Sign In again.") && editor.message.stringValue.contains("check the start URL and the SSO Region"), "a fast failure shows the service's sentence in the form")
+            try check(editor.step == .sso && editor.message.stringValue.hasPrefix("AWS sign-in did not finish. Click Continue to try again.") && !editor.message.stringValue.contains("Try Sign In again") && editor.message.stringValue.contains("check the start URL and the SSO Region"), "a fast failure shows the service's sentence in the form")
             try check(fixture.changed == waitChanged && fixture.sent.count == waitSent, "waiting only reads the catalog: no refresh and no request")
 
             // Cancel is believed only when the service confirms it.
@@ -660,6 +684,57 @@ public final class TDBAWSProfileEditorTests: NSObject {
             fixture.replies["aws.sso.directory"] = ["truncated": false, "existing": [[String: Any]](), "accounts": [["accountId": "777777777777", "accountName": "Broken", "roles": [String](), AWSDirectory.rolesUnavailableKey: true]]]
             editor.loadAgainClicked(nil)
             try check(editor.directoryState == .loaded && editor.directoryIncomplete && editor.pairRows.isEmpty && !editor.primary.isEnabled, "a list with nothing loaded is incomplete, not empty")
+            editor.close()
+
+            // Long values: 64 character names, a long start URL, long account and role names.
+            let long64 = "platform-engineering-shared-services-production-administrator-eu"
+            let longURL = "https://" + String(repeating: "identity-center-", count: 6) + "example.awsapps.com/start"
+            let longAccount = "Acme Platform Engineering Shared Services Production Environment (Europe, Middle East and Africa)"
+            let longRole = "AWSReservedSSO_PlatformEngineeringAdministratorAccessBreakGlass1"
+            try check(long64.count == 64 && longRole.count == 64, "long fixtures have the maximum length")
+            let longProfile = AWSProfileDescriptor(name: long64, kind: "sso", region: "ap-southeast-2", ssoStartURL: longURL, ssoRegion: "ap-southeast-2", accountID: "111111111111", roleName: longRole, ssoSessionName: long64)
+            let longCatalog: [String: Any] = [
+                "profiles": try [object(longProfile)], "configuredProfileIDs": [longProfile.id], "localProfileNames": [long64],
+                "accounts": [[String: Any]](), "installed": [[String: Any]](), "sources": [longProfile.id], "configWritable": true, "configIssue": "",
+                "signIns": [["id": sessionID, "kind": "sso", "name": long64, "detail": "example.awsapps.com", "startURL": longURL, "region": "ap-southeast-2",
+                             "profileIds": [longProfile.id], "state": "signedIn", "signedInAt": start, "editable": true, "start": ["ssoSession": long64]]] as [[String: Any]]]
+            let longDirectory: [String: Any] = ["truncated": true, "existing": [["accountId": "111111111111", "roleName": longRole, "profileName": long64]], "accounts": [
+                ["accountId": "111111111111", "accountName": longAccount, "email": "platform-engineering-shared-services@example.com", "roles": [longRole, "ReadOnlyAccess", "AdministratorAccess"]],
+                ["accountId": "222222222222", "accountName": longAccount + " Two", "email": "", "roles": [longRole]]]]
+            fixture = AWSProfileEditorFixture(catalog: longCatalog); editor = fixture.editor
+            fixture.replies["aws.sso.directory"] = longDirectory
+            editor.addSignIn(); editor.primaryClicked(nil)
+            fixture.type(editor.urlField, longURL + "/#/"); fixture.type(editor.signInNameField, String(long64.dropLast(2)) + "-2")
+            try check(editor.primary.isEnabled, "a long start URL and a 64 character name are accepted")
+            try inspect(fixture, "long-add-sso")
+            try check(editor.urlField.cell?.lineBreakMode == .byTruncatingMiddle && editor.urlField.toolTip == editor.urlField.stringValue && editor.signInNameField.toolTip == editor.signInNameField.stringValue, "long form values shorten with an ellipsis and keep the whole value in a tooltip")
+            fixture.replies["aws.signIn.save"] = ["error": "The AWS configuration changed while saving. Try again; your edits were kept."]
+            editor.primaryClicked(nil)
+            try inspect(fixture, "long-add-sso-error")
+            editor.close()
+            editor.editSignIn(signInID: sessionID); fixture.type(editor.ssoRegionBox, "eu-west-1")
+            try inspect(fixture, "long-edit-sign-in")
+            editor.close()
+            editor.addProfiles(signInID: sessionID)
+            let longRows = editor.pairRows.filter { $0.existing == nil }
+            try check(editor.pairRows.count == 4 && longRows.count == 3 && longRows.allSatisfy { $0.name.count <= 64 && Logic.nameProblem($0.name, noun: "profile", taken: [long64]) == nil }, "default names for long accounts and roles stay valid")
+            editor.selectAll.performClick(nil)
+            if let row = longRows.first(where: { $0.role == longRole }) { fixture.type(row.field, String(long64.dropLast(2)) + "-3") }
+            try check(editor.primary.isEnabled && longRows.allSatisfy { $0.field.toolTip == $0.name } && editor.pairRows.allSatisfy { $0.field.bounds.width >= 168 }, "long names are accepted, kept whole in tooltips, and their fields keep a usable width")
+            try inspect(fixture, "long-directory")
+            fixture.replies["aws.sso.directory"] = ["error": "Sign in to list your accounts and roles.", "code": "signInRequired"]
+            editor.loadAgainClicked(nil)
+            try inspect(fixture, "long-directory-sign-in")
+            fixture.replies["aws.signIn.cancel"] = ["error": "Another AWS change is still in progress. Try again in a moment."]
+            editor.primaryClicked(nil); editor.cancelClicked(nil)
+            try inspect(fixture, "long-waiting-cancel-failed")
+            editor.close()
+            fixture.replies["aws.sso.directory"] = longDirectory
+            editor.editProfile(profileID: longProfile.id)
+            try check(editor.usesDirectoryChoices && editor.currentRoleName == longRole, "long choices load into the pop-ups")
+            editor.rolePopup.selectItem(withTitle: "ReadOnlyAccess"); editor.roleChosen(nil)
+            fixture.type(editor.profileNameField, "bad name")
+            try inspect(fixture, "long-edit-profile")
             editor.close()
 
             print("AWS profile editor checks passed: \(checks)")

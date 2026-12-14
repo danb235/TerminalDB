@@ -255,13 +255,31 @@ struct AWSSignInWait {
     }
 }
 
+// A profile name field that never clips silently: it scrolls while it is being
+// edited, shows an ellipsis otherwise, and carries the whole value as its tooltip.
+final class AWSEditorNameField: NSTextField {
+    override var stringValue: String { didSet { toolTip = stringValue } }
+    func showsWholeValue(editing: Bool) {
+        cell?.wraps = false; cell?.isScrollable = editing
+        cell?.lineBreakMode = editing ? .byClipping : .byTruncatingMiddle
+    }
+    override func becomeFirstResponder() -> Bool {
+        if isEditable { showsWholeValue(editing: true) }
+        return super.becomeFirstResponder()
+    }
+    override func textDidChange(_ notification: Notification) { super.textDidChange(notification); toolTip = stringValue }
+    override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification); showsWholeValue(editing: false); toolTip = stringValue
+    }
+}
+
 // One account and role pair in the Add Profiles checklist.
 final class AWSEditorPairRow {
     let account: AWSDirectoryAccount
     let role: String
     let existing: String?
     let check: NSButton
-    let field: NSTextField
+    let field: AWSEditorNameField
     let view: NSStackView
     var isChecked: Bool { existing == nil && check.state == .on }
     var name: String { field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -270,20 +288,23 @@ final class AWSEditorPairRow {
         self.account = account; self.role = role; self.existing = existing
         check = NSButton(checkboxWithTitle: role, target: target, action: action)
         check.lineBreakMode = .byTruncatingMiddle; check.toolTip = role
-        check.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        check.setContentHuggingPriority(.init(1), for: .horizontal)
+        // The role keeps its natural width and gives way first. The name takes the rest of the row.
+        check.setContentCompressionResistancePriority(.init(200), for: .horizontal)
+        check.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         check.identifier = .init("aws-editor-pair"); check.setAccessibilityIdentifier("aws-editor-pair")
-        field = NSTextField(string: existing ?? name)
+        field = AWSEditorNameField(string: existing ?? name)
+        field.showsWholeValue(editing: false); field.toolTip = existing ?? name
+        field.setContentHuggingPriority(.init(1), for: .horizontal); field.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         field.placeholderString = "Profile name"; field.controlSize = .small; field.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         field.identifier = .init("aws-editor-pair-name"); field.setAccessibilityIdentifier("aws-editor-pair-name")
-        field.widthAnchor.constraint(equalToConstant: 168).isActive = true
+        field.widthAnchor.constraint(greaterThanOrEqualToConstant: 168).isActive = true
         view = NSStackView(views: [check, field]); view.orientation = .horizontal; view.spacing = 8; view.alignment = .centerY
         view.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 0)
         if let existing {
             check.state = .on; check.isEnabled = false
             field.isEditable = false; field.isSelectable = false; field.isBordered = false; field.drawsBackground = false
             field.textColor = .secondaryLabelColor; field.stringValue = "Added as " + existing
-            field.lineBreakMode = .byTruncatingMiddle; field.toolTip = existing
+            field.toolTip = "Added as " + existing
             check.setAccessibilityLabel(role + " in " + account.name + ", already added as profile " + existing)
         } else {
             field.isHidden = true
@@ -380,10 +401,10 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
 
     let kindSSO = NSButton(radioButtonWithTitle: "AWS IAM Identity Center (SSO)", target: nil, action: nil)
     let kindConsole = NSButton(radioButtonWithTitle: "AWS console sign-in", target: nil, action: nil)
-    let urlField = NSTextField(string: "")
+    let urlField = AWSEditorNameField(string: "")
     let ssoRegionBox = NSComboBox()
-    let signInNameField = NSTextField(string: "")
-    let consoleNameField = NSTextField(string: "")
+    let signInNameField = AWSEditorNameField(string: "")
+    let consoleNameField = AWSEditorNameField(string: "")
     let consoleRegionBox = NSComboBox()
     let waitingLabel = NSTextField(wrappingLabelWithString: "")
     let waitingDetail = NSTextField(wrappingLabelWithString: "")
@@ -396,10 +417,10 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
     private let directoryList = AWSEditorList()
     private let directoryScroll = NSScrollView()
     let aliasPopup = NSPopUpButton()
-    let profileNameField = NSTextField(string: "")
+    let profileNameField = AWSEditorNameField(string: "")
     let profileRegionBox = NSComboBox()
-    let accountField = NSTextField(string: "")
-    let roleField = NSTextField(string: "")
+    let accountField = AWSEditorNameField(string: "")
+    let roleField = AWSEditorNameField(string: "")
     let accountPopup = NSPopUpButton()
     let rolePopup = NSPopUpButton()
     let identityHint = NSTextField(wrappingLabelWithString: "")
@@ -448,10 +469,10 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         ])
 
         for radio in [kindSSO, kindConsole] { radio.target = self; radio.action = #selector(kindChanged(_:)) }
-        func field(_ value: NSTextField, _ label: String, _ identifier: String, placeholder: String = "") {
+        func field(_ value: AWSEditorNameField, _ label: String, _ identifier: String, placeholder: String = "") {
             value.delegate = self; value.placeholderString = placeholder; value.setAccessibilityLabel(label)
             value.identifier = .init(identifier); value.setAccessibilityIdentifier(identifier)
-            value.lineBreakMode = .byTruncatingTail; value.cell?.isScrollable = true; value.cell?.wraps = false
+            value.showsWholeValue(editing: false)
             value.widthAnchor.constraint(equalToConstant: Self.fieldWidth).isActive = true
         }
         func regionBox(_ value: NSComboBox, _ label: String, _ identifier: String, width: CGFloat = Self.fieldWidth) {
@@ -766,9 +787,9 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
                 ("Region:", consoleRegionBox, "The default AWS Region for commands that use this profile."),
             ]), note("Your browser opens so you can sign in to AWS. TerminalDB never sees your password.")])
         case .waiting:
-            heading.stringValue = "Finish Signing In"; primary.isHidden = !cancelFailed; primary.title = "Stop Waiting"
+            heading.stringValue = "Complete the Sign-In"; primary.isHidden = !cancelFailed; primary.title = "Stop Waiting"
             if cancelFailed { cancel.title = "Try to Cancel Again" }
-            waitingLabel.stringValue = "Finish signing in in your browser…"
+            waitingLabel.stringValue = "Complete the sign-in in your browser…"
             waitingDetail.stringValue = "TerminalDB opened the AWS sign-in page in your browser. This continues on its own when AWS confirms the sign-in."
             let text = NSStackView(views: [waitingLabel, waitingDetail]); text.orientation = .vertical; text.alignment = .leading; text.spacing = 4
             let line = NSStackView(views: [waitingSpinner, text]); line.orientation = .horizontal; line.spacing = 8; line.alignment = .top
@@ -835,7 +856,20 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         validate()
     }
 
-    private func fail(_ error: String) { busy = false; spinner.stopAnimation(nil); serviceError = error; validate() }
+    private func fail(_ error: String) { busy = false; spinner.stopAnimation(nil); serviceError = explained(error); validate() }
+
+    // The service's sentence for a concurrent edit does not say what happened.
+    private func explained(_ error: String) -> String {
+        guard error.hasPrefix("The AWS configuration changed") else { return error }
+        return "Another program changed the AWS configuration file while TerminalDB was saving, so nothing was written. What you entered is still here. Click " + primary.title + " to try again."
+    }
+
+    // The service names the panel's Sign In button. In a sheet the way to retry is the sheet's own button.
+    private func signInFailure(_ phase: String, action: String) -> String {
+        var text = phase
+        for wording in ["Try Sign In again.", "Choose Sign In again."] { text = text.replacingOccurrences(of: wording, with: "Click " + action + " to try again.") }
+        return text
+    }
 
     // MARK: Validation
 
@@ -939,7 +973,8 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
             let count = pairRows.filter(\.isChecked).count
             primary.title = count == 0 ? "Add Profiles" : count == 1 ? "Add 1 Profile" : "Add \(count) Profiles"
         }
-        primary.setAccessibilityLabel(primary.title)
+        primary.setAccessibilityLabel(primary.title); heading.toolTip = heading.stringValue
+        for popup in [aliasPopup, accountPopup, rolePopup] { popup.toolTip = popup.titleOfSelectedItem }
         let warning = sharingWarningText()
         sharingWarning.stringValue = warning; sharingWarning.isHidden = warning.isEmpty
         let text = serviceError ?? state.problem ?? notice ?? ""
@@ -1144,7 +1179,8 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         case .failed:
             // The service's own sentence says why, when it left one.
             let phase = (catalog["phase"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            endWaiting(error: phase.isEmpty ? waitFailure : waitHint.isEmpty ? phase : phase + " " + waitHint)
+            let said = signInFailure(phase, action: waitReturn == .sso ? "Continue" : "Sign In")
+            endWaiting(error: phase.isEmpty ? waitFailure : waitHint.isEmpty ? said : said + " " + waitHint)
         case .timedOut:
             if let attempt = wait?.attempt, !attempt.isEmpty { cancelLate(attempt) }
             endWaiting(error: "The sign-in was not finished within 10 minutes, so TerminalDB stopped waiting. Try again when you are ready.")
@@ -1229,7 +1265,9 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
             header.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             header.identifier = .init("aws-editor-account-header"); header.setAccessibilityIdentifier("aws-editor-account-header")
             header.setAccessibilityLabel("Account " + account.name + ", " + account.id)
+            header.toolTip = [account.name, detail].filter { !$0.isEmpty }.joined(separator: " · ")
             directoryList.addArrangedSubview(header)
+            header.widthAnchor.constraint(lessThanOrEqualTo: directoryList.widthAnchor, constant: -16).isActive = true
             if !directoryHeaders.isEmpty { directoryList.setCustomSpacing(10, after: directoryList.arrangedSubviews[directoryList.arrangedSubviews.count - 2]) }
             directoryHeaders.append((header, account.id))
             if account.rolesUnavailable {
