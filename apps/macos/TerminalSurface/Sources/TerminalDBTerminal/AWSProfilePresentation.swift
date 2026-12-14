@@ -100,6 +100,11 @@ struct AWSProfilePresentation {
     var incomingExpiration: Double? = nil
 
     var name: String { installedNames.first ?? localNames.first ?? descriptor.name }
+    /// Every name this account and role has in the AWS configuration on this
+    /// Mac. Two profiles may name the same identity; each is listed by itself.
+    var configuredNames: [String] {
+        [name] + Array(Set(installedNames + localNames)).filter { $0 != name }.sorted { Self.before($0, $1) }
+    }
     var hasLocalProfile: Bool { !localNames.isEmpty }
     var isInstalled: Bool { !installedNames.isEmpty }
     var identitySummary: String {
