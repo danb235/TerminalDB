@@ -201,16 +201,27 @@ enum AWSProfilePresentationTests {
         try check(signIn("signedOut").summary(profileCount: 1, now: now).detail == "Sign in to renew 1 profile.")
         try check(signIn("signedOut", profiles: []).summary(profileCount: 0, now: now).detail == "Sign in, then add profiles.")
 
-        let unknown = signIn("unknown").summary(profileCount: 6, now: now)
+        let unknownSignIn = signIn("unknown")
+        let unknown = unknownSignIn.summary(profileCount: 6, now: now)
         try check(unknown.status == "Sign-in status unknown" && unknown.action == .signIn && unknown.detail == "Sign in to renew 6 profiles.")
         try check(signIn("arbitrary").state == "unknown" && signIn("arbitrary").needsSignIn(now: now))
         let running = signIn("signingIn")
-        try check(!running.needsSignIn(now: now) && running.summary(profileCount: 6, now: now) == .init(status: "Signing in…", detail: "Finish signing in in your browser.", needsAttention: false, action: .cancel))
+        try check(!running.needsSignIn(now: now) && running.summary(profileCount: 6, now: now) == .init(status: "Signing in…", detail: "Finish signing in in your browser.", needsAttention: false, action: .cancel, brief: "Signing in… · finish in your browser"))
+        // One line for a header: the state, then its time.
+        try check(activeSummary.brief == "Signed in · 3 h 12 min left · until about " + AWSSignInPresentation.moment(time + 3 * 3600 + 12 * 60, now: now))
+        try check(outSummary.brief == "Signed out · ended " + AWSSignInPresentation.moment(time - 600, now: now) && signIn("signedOut").summary(profileCount: 1, now: now).brief == "Signed out")
+        try check(passedSummary.brief == "Session may have ended · expected about " + AWSSignInPresentation.moment(time - 60, now: now) && realEnd.brief == "Session ended · " + AWSSignInPresentation.moment(time - 60, now: now))
+        try check(noEnd.brief == "Signed in" && unknown.brief == "Sign-in status unknown")
+        // What kind of sign-in it is, and which sign-ins the service checks.
+        try check(active.kindLine() == "SSO · example.awsapps.com" && signIn("signedOut", extra: ["name": ""]).kindLine() == "SSO · us-east-1")
+        try check(active.checksAutomatically && unknownSignIn.checksAutomatically && !out.checksAutomatically && !running.checksAutomatically)
 
         // A console login reports AWS's real end and names its identity.
         let consoleSignIn = signIn("signedIn", kind: "console", end: time + 11 * 3600, profiles: [profile.id])
         let consoleSummary = consoleSignIn.summary(profileCount: 1, now: now, identity: "111111111111 · alice")
         try check(!consoleSignIn.isSSO && !consoleSignIn.endIsEstimate && !consoleSignIn.canConfigure && consoleSignIn.title == "admin")
+        try check(consoleSummary.brief == "Signed in · 11 h left · until " + AWSSignInPresentation.moment(time + 11 * 3600, now: now))
+        try check(consoleSignIn.kindLine(identity: "111111111111 · alice") == "Console login · 111111111111 · alice" && consoleSignIn.kindLine() == "Console login · alice")
         try check(consoleSummary.status == "Signed in · 11 h left" && consoleSummary.detail == "Until " + AWSSignInPresentation.moment(time + 11 * 3600, now: now) + " · 111111111111 · alice")
         try check(signIn("signedOut", kind: "console", profiles: [profile.id]).summary(profileCount: 1, now: now).detail == "Sign in to use this profile.")
         try check(active.endIsEstimate && signIn("signedIn", end: time + 60).endIsEstimate)
