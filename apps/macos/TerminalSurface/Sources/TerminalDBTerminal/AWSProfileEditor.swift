@@ -33,7 +33,7 @@ struct AWSEditorSignIn {
             var start = value["start"] as? [String: Any] ?? [:]
             if start.isEmpty {
                 if kind == "sso", !name.isEmpty { start = ["ssoSession": name] }
-                else if let first = kind == "console" ? id : profiles.first { start = ["profileId": first] }
+                else if let first = kind == "console" ? id : profiles.first { start = ["profileId": first, "enroll": false] }
             }
             let state = value["state"] as? String ?? "unknown"
             return Self(id: id, kind: kind, name: name, detail: value["detail"] as? String ?? "",
@@ -160,13 +160,18 @@ struct AWSDirectoryAccount: Equatable {
     var name: String
     var email: String
     var roles: [String]
+    var rolesUnavailable = false
 }
 
 // The reply of aws.sso.directory: what the signed-in person can access.
 struct AWSDirectory {
     var accounts: [AWSDirectoryAccount] = []
     var existing: [String: String] = [:]
+    var truncated = false
+    // Marks an account whose roles the service could not list.
+    static let rolesUnavailableKey = "rolesUnavailable"
     var pairCount: Int { accounts.reduce(0) { $0 + $1.roles.count } }
+    var incomplete: Bool { truncated || accounts.contains(where: \.rolesUnavailable) }
 
     init(reply: [String: Any]) {
         var seen: Set<String> = []
@@ -174,10 +179,12 @@ struct AWSDirectory {
             guard let id = value["accountId"] as? String, AWSProfileEditorLogic.validAccountID(id), seen.insert(id).inserted else { continue }
             let roles = Array(Set((value["roles"] as? [String] ?? []).filter { !$0.isEmpty && $0.utf8.count <= 256 }))
                 .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-            guard !roles.isEmpty else { continue }
+            let unavailable = value[Self.rolesUnavailableKey] as? Bool == true
+            guard !roles.isEmpty || unavailable else { continue }
             let name = (value["accountName"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            accounts.append(.init(id: id, name: name.isEmpty ? id : name, email: value["email"] as? String ?? "", roles: roles))
+            accounts.append(.init(id: id, name: name.isEmpty ? id : name, email: value["email"] as? String ?? "", roles: roles, rolesUnavailable: unavailable))
         }
+        truncated = reply["truncated"] as? Bool == true
         accounts.sort { a, b in
             let order = a.name.localizedStandardCompare(b.name)
             return order == .orderedSame ? a.id < b.id : order == .orderedAscending
@@ -195,6 +202,10 @@ struct AWSSignInWait {
     enum Target: Equatable { case signIn(String), console(String) }
     enum Outcome: Equatable { case waiting(stalled: Bool), signedIn, failed, timedOut }
     static let grace: TimeInterval = 20
+    // The panel refreshes its catalog every 2 seconds. Idle evidence counts
+    // only after two refreshes, so a snapshot from before the start is not read
+    // as the attempt's end.
+    static let settle: TimeInterval = 4
     static let limit: TimeInterval = 600
 
     let target: Target
@@ -218,22 +229,29 @@ struct AWSSignInWait {
         }
     }
 
-    mutating func evaluate(catalog: [String: Any], now: Date) -> Outcome {
+    // `fresh` is false while the host's catalog is known to be out of date.
+    mutating func evaluate(catalog: [String: Any], now: Date, fresh: Bool = true) -> Outcome {
         let record = Self.record(target, catalog)
-        let active = record?.state == "signingIn" || (!attempt.isEmpty && catalog["signInAttempt"] as? String == attempt)
+        let running = catalog["signInAttempt"] as? String
+        let active = record?.state == "signingIn" || (!attempt.isEmpty && running == attempt)
         if active { sawActive = true; idleChecks = 0 }
         // A sign-in that already read "signed in" before this attempt only
         // counts once the attempt was seen running or its time moved forward.
         if !active, let record, record.state == "signedIn",
            sawActive || initialState != "signedIn" || (record.signedInAt ?? 0) >= startedAt.timeIntervalSince1970 - 5 { return .signedIn }
-        if now.timeIntervalSince(startedAt) >= Self.limit { return .timedOut }
+        let elapsed = now.timeIntervalSince(startedAt)
+        if elapsed >= Self.limit { return .timedOut }
         if active { return .waiting(stalled: false) }
-        if sawActive {
+        // The service clears the running profile and attempt when a sign-in
+        // ends, so a settled snapshot without them means this attempt is over
+        // even when it ended too fast to be seen running.
+        let over = !attempt.isEmpty && running != nil && running != attempt && (catalog["signInProfile"] as? String ?? "").isEmpty
+        if fresh, sawActive || (over && elapsed >= Self.settle) {
             // Two idle snapshots in a row, so one lagging snapshot is not a failure.
             idleChecks += 1
             return idleChecks >= 2 ? .failed : .waiting(stalled: false)
         }
-        return .waiting(stalled: now.timeIntervalSince(startedAt) >= Self.grace)
+        return .waiting(stalled: elapsed >= Self.grace)
     }
 }
 
@@ -331,15 +349,20 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
     private var directorySignInID = ""
     private var directoryError = ""
     private var directoryHeaders: [(view: NSView, accountID: String)] = []
+    private var unavailableNotes: [(view: NSView, account: AWSDirectoryAccount)] = []
     private var profileAliases: [ProfileOriginal] = []
     private var editDirectory: AWSDirectory?
     private var wait: AWSSignInWait?
     private var waitTimer: Timer?
-    private var waitTicks = 0
-    private var waitReturn: Step = .sso
+        private var waitReturn: Step = .sso
     private var waitFailure = ""
     private var waitThen: (() -> Void)?
     private var deleting = false
+    private var waitHint = ""
+    private var canceling = false
+    private(set) var cancelFailed = false
+    private var keptSelection: [String: (checked: Bool, name: String)] = [:]
+    private(set) var directoryIncomplete = false
     private var identityRow: NSGridRow?
 
     private static let width: CGFloat = 440
@@ -380,6 +403,9 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
     let accountPopup = NSPopUpButton()
     let rolePopup = NSPopUpButton()
     let identityHint = NSTextField(wrappingLabelWithString: "")
+    let sharingWarning = NSTextField(wrappingLabelWithString: "")
+    let directoryNote = NSTextField(wrappingLabelWithString: "")
+    let loadAgain = NSButton(title: "Load Again", target: nil, action: nil)
 
     init(host: Host) {
         self.host = host
@@ -405,7 +431,15 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         back.target = self; back.action = #selector(backClicked(_:)); back.setAccessibilityLabel("Back to the previous step")
         let spacer = NSView(); spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         let buttons = NSStackView(views: [back, spinner, spacer, cancel, primary]); buttons.orientation = .horizontal; buttons.spacing = 8
-        for view in [heading, body, message, buttons] as [NSView] { root.addArrangedSubview(view) }
+        sharingWarning.font = .systemFont(ofSize: NSFont.smallSystemFontSize); sharingWarning.preferredMaxLayoutWidth = Self.inner
+        sharingWarning.textColor = .systemOrange; sharingWarning.isHidden = true
+        sharingWarning.identifier = .init("aws-editor-sharing-warning"); sharingWarning.setAccessibilityIdentifier("aws-editor-sharing-warning")
+        directoryNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize); directoryNote.preferredMaxLayoutWidth = Self.inner - 110
+        directoryNote.textColor = .systemOrange
+        directoryNote.identifier = .init("aws-editor-directory-note"); directoryNote.setAccessibilityIdentifier("aws-editor-directory-note")
+        loadAgain.target = self; loadAgain.action = #selector(loadAgainClicked(_:)); loadAgain.controlSize = .small; loadAgain.bezelStyle = .rounded
+        loadAgain.font = .systemFont(ofSize: NSFont.smallSystemFontSize); loadAgain.setAccessibilityLabel("Load the accounts and roles again")
+        for view in [heading, body, sharingWarning, message, buttons] as [NSView] { root.addArrangedSubview(view) }
         NSLayoutConstraint.activate([
             root.widthAnchor.constraint(equalToConstant: Self.width),
             body.widthAnchor.constraint(equalToConstant: Self.inner),
@@ -581,16 +615,38 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
     }
 
     // Replies for a step the person has left, or a sheet they closed, are dropped.
-    private func send(_ operation: String, _ payload: [String: Any], _ completion: @escaping ([String: Any]) -> Void) {
+    // `late` still runs for them, so a change that did happen is never ignored.
+    private func send(_ operation: String, _ payload: [String: Any], late: (([String: Any]) -> Void)? = nil,
+                      _ completion: @escaping ([String: Any]) -> Void) {
         let sent = epoch
         host.send(operation, payload) { [weak self] result in
-            guard let self, self.epoch == sent else { return }
+            guard let self else { return }
+            guard self.epoch == sent else { late?(result); return }
             completion(result)
         }
     }
 
+    // A change that finished after its sheet was dismissed still refreshes the panel.
+    private func changedLate(_ result: [String: Any]) { if result["error"] == nil { host.changed() } }
+
+    // Ends an attempt whose sheet has moved on. A refusal is never silent.
+    private func cancelLate(_ attempt: String) {
+        host.send("aws.signIn.cancel", ["signInAttempt": attempt]) { [weak self] result in
+            guard let self, let error = result["error"] as? String else { return }
+            let text = "The AWS sign-in could not be canceled, so it may still finish in your browser. " + error
+            if self.sheet == nil { self.alert("The AWS sign-in is still running", text) }
+            else if self.step != .waiting { self.notice = nil; self.serviceError = text; self.validate() }
+        }
+    }
+
     private func sendDelete(_ operation: String, _ payload: [String: Any], failure: String) {
-        guard host.canMutate() else { return }
+        guard host.canMutate() else {
+            alert(failure + " yet", "TerminalDB is finishing another AWS change or updating its AWS status. Nothing was removed.",
+                  buttons: ["Try Again", "Cancel"]) { [weak self] choice in
+                if choice == 0 { self?.sendDelete(operation, payload, failure: failure) }
+            }
+            return
+        }
         deleting = true
         host.send(operation, payload) { [weak self] result in
             guard let self else { return }
@@ -623,6 +679,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         addingSignIn = false; busy = false; serviceError = nil; notice = nil; savedSignInID = nil; createdConsoleName = nil
         signInNameEdited = false; ssoRegionEdited = false; editingSignIn = nil
         directorySignInID = ""; directoryError = ""; directoryState = .loading; pairRows = []; directoryHeaders = []
+        keptSelection = [:]; directoryIncomplete = false
         profileAliases = []; profileOriginal = nil; editDirectory = nil; usesDirectoryChoices = false
         for field in [urlField, signInNameField, consoleNameField, profileNameField, accountField, roleField, filterField] as [NSTextField] { field.stringValue = "" }
         for box in [ssoRegionBox, consoleRegionBox, profileRegionBox, profilesRegionBox] { box.stringValue = "" }
@@ -685,7 +742,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
     }
 
     private func rebuild() {
-        back.isHidden = true; primary.isHidden = false; cancel.title = "Cancel"
+        back.isHidden = true; primary.isHidden = false; cancel.title = "Cancel"; cancel.isEnabled = true
         switch step {
         case .choose:
             heading.stringValue = "Add AWS Access"; primary.title = "Continue"
@@ -709,7 +766,8 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
                 ("Region:", consoleRegionBox, "The default AWS Region for commands that use this profile."),
             ]), note("Your browser opens so you can sign in to AWS. TerminalDB never sees your password.")])
         case .waiting:
-            heading.stringValue = "Finish Signing In"; primary.isHidden = true
+            heading.stringValue = "Finish Signing In"; primary.isHidden = !cancelFailed; primary.title = "Stop Waiting"
+            if cancelFailed { cancel.title = "Try to Cancel Again" }
             waitingLabel.stringValue = "Finish signing in in your browser…"
             waitingDetail.stringValue = "TerminalDB opened the AWS sign-in page in your browser. This continues on its own when AWS confirms the sign-in."
             let text = NSStackView(views: [waitingLabel, waitingDetail]); text.orientation = .vertical; text.alignment = .leading; text.spacing = 4
@@ -786,7 +844,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
     private func formState() -> (problem: String?, complete: Bool) {
         switch step {
         case .choose: return (nil, true)
-        case .waiting: return (nil, false)
+        case .waiting: return (nil, cancelFailed)
         case .sso, .editSignIn:
             let name = trimmed(signInNameField), url = urlField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), region = trimmed(ssoRegionBox)
             let original = editingSignIn
@@ -882,10 +940,30 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
             primary.title = count == 0 ? "Add Profiles" : count == 1 ? "Add 1 Profile" : "Add \(count) Profiles"
         }
         primary.setAccessibilityLabel(primary.title)
+        let warning = sharingWarningText()
+        sharingWarning.stringValue = warning; sharingWarning.isHidden = warning.isEmpty
         let text = serviceError ?? state.problem ?? notice ?? ""
         message.stringValue = text; message.isHidden = text.isEmpty
         message.textColor = serviceError != nil || state.problem != nil ? .systemRed : .secondaryLabelColor
         resize()
+    }
+
+    // The service stops sharing when a shared profile's identity changes: a
+    // sign-in's start URL or region, or a profile's account or role.
+    private func sharingWarningText() -> String {
+        let sources = Set(host.catalog()["sources"] as? [String] ?? [])
+        if step == .editSignIn, let original = editingSignIn {
+            let shared = original.profileIDs.filter(sources.contains).count
+            guard shared > 0, signInURL() != original.startURL || trimmed(ssoRegionBox) != original.region else { return "" }
+            return shared == 1
+                ? "Saving this change stops sharing 1 profile of this sign-in with your approved Macs. Share it again after you sign in."
+                : "Saving this change stops sharing \(shared) profiles of this sign-in with your approved Macs. Share them again after you sign in."
+        }
+        if step == .editProfile, let original = profileOriginal, original.sso, sources.contains(original.id),
+           currentAccountID != original.accountID || currentRoleName != original.roleName {
+            return "Saving this change stops sharing this profile with your approved Macs, because its account or role changes. Share it again afterward."
+        }
+        return ""
     }
 
     // MARK: Control events
@@ -929,7 +1007,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         case .choose: show(kindSSO.state == .on ? .sso : .console)
         case .sso: saveSignInAndStart()
         case .console: addConsole()
-        case .waiting: break
+        case .waiting: if cancelFailed { stopWaitingWithoutCancel() }
         case .directory:
             switch directoryState {
             case .loaded: addSelectedProfiles()
@@ -965,7 +1043,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         var payload: [String: Any] = ["name": name, "startURL": url, "region": region]
         if let savedSignInID { payload["id"] = savedSignInID }
         setBusy(true)
-        send("aws.signIn.save", payload) { [weak self] result in
+        send("aws.signIn.save", payload, late: { [weak self] in self?.changedLate($0) }) { [weak self] result in
             guard let self else { return }
             if let error = result["error"] as? String { self.fail(error); return }
             self.host.changed()
@@ -979,7 +1057,8 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
             self.savedSignInID = id; self.directorySignInID = id
             if record?.state == "signedIn" { self.show(.directory); self.loadDirectory(); return }
             self.startSignIn(record?.start ?? ["ssoSession": name], target: .signIn(id), returnTo: .sso,
-                             failure: "AWS did not confirm the sign-in. Check the start URL and the SSO Region, then try again.") { [weak self] in
+                             failure: "AWS did not confirm the sign-in. Check the start URL and the SSO Region, then try again.",
+                             hint: "If this keeps happening, check the start URL and the SSO Region.") { [weak self] in
                 self?.show(.directory); self?.loadDirectory()
             }
         }
@@ -988,14 +1067,19 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
     private func addConsole() {
         let name = trimmed(consoleNameField), region = trimmed(consoleRegionBox)
         let failure = "AWS did not confirm the sign-in. Try again."
-        let finish: () -> Void = { [weak self] in self?.host.changed(); self?.close() }
+        let finish: () -> Void = { [weak self] in self?.close() }
         // The first attempt created the profile. A retry signs in to it.
         if createdConsoleName == name,
            let record = AWSEditorSignIn.all(host.catalog()).first(where: { $0.kind == "console" && $0.name == name }), !record.start.isEmpty {
             startSignIn(record.start, target: .console(name), returnTo: .console, failure: failure, then: finish); return
         }
         setBusy(true)
-        send("aws.console.add", ["name": name, "region": region]) { [weak self] result in
+        send("aws.console.add", ["name": name, "region": region], late: { [weak self] result in
+            // The sheet was dismissed first: the profile exists, and its browser sign-in is ended.
+            guard let self, result["error"] == nil else { return }
+            self.host.changed()
+            if result["accepted"] as? Bool == true, let attempt = result["signInAttempt"] as? String { self.cancelLate(attempt) }
+        }) { [weak self] result in
             guard let self else { return }
             if let error = result["error"] as? String { self.fail(error); return }
             guard result["accepted"] as? Bool == true else { self.fail("AWS sign-in could not start. Try again."); return }
@@ -1009,27 +1093,28 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
 
     // MARK: Waiting for the browser
 
-    private func beginWaiting(target: AWSSignInWait.Target, returnTo: Step, failure: String, then: @escaping () -> Void) {
-        waitReturn = returnTo; waitFailure = failure; waitThen = then; waitTicks = 0
+    private func beginWaiting(target: AWSSignInWait.Target, returnTo: Step, failure: String, hint: String = "", then: @escaping () -> Void) {
+        waitReturn = returnTo; waitFailure = failure; waitHint = hint; waitThen = then
+        canceling = false; cancelFailed = false
         wait = AWSSignInWait(target: target, catalog: host.catalog(), now: now)
         show(.waiting)
     }
 
-    private func startSignIn(_ payload: [String: Any], target: AWSSignInWait.Target, returnTo: Step, failure: String, then: @escaping () -> Void) {
-        beginWaiting(target: target, returnTo: returnTo, failure: failure, then: then)
+    private func startSignIn(_ payload: [String: Any], target: AWSSignInWait.Target, returnTo: Step, failure: String, hint: String = "", then: @escaping () -> Void) {
+        beginWaiting(target: target, returnTo: returnTo, failure: failure, hint: hint, then: then)
         let sent = epoch
         host.send("aws.signIn.start", payload) { [weak self] result in
             guard let self else { return }
             let attempt = result["signInAttempt"] as? String
             guard self.epoch == sent, self.step == .waiting else {
-                // Cancelled before the service answered: end exactly this attempt.
-                if result["accepted"] as? Bool == true, let attempt { self.host.send("aws.signIn.cancel", ["signInAttempt": attempt]) { _ in } }
+                // Cancelled or dismissed before the service answered: end exactly this attempt.
+                if result["accepted"] as? Bool == true, let attempt { self.cancelLate(attempt) }
                 return
             }
             if let error = result["error"] as? String { self.endWaiting(error: error); return }
             guard result["accepted"] as? Bool == true else { self.endWaiting(error: "AWS sign-in could not start. Try again."); return }
             self.wait?.accepted(attempt: attempt, now: self.now)
-            self.host.changed(); self.startWaitTimer()
+            self.startWaitTimer()
         }
     }
 
@@ -1040,14 +1125,14 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         RunLoop.main.add(timer, forMode: .common); waitTimer = timer
     }
 
-    private func stopWaiting() { waitTimer?.invalidate(); waitTimer = nil; wait = nil; waitThen = nil }
+    private func stopWaiting() { waitTimer?.invalidate(); waitTimer = nil; wait = nil; waitThen = nil; canceling = false; cancelFailed = false }
 
-    // One poll of the panel's catalog. Every other poll asks the panel to refresh.
+    // One read of the panel's catalog, which the panel keeps fresh on its own.
+    // Nothing is requested here: a refresh request would also start a peer sync.
     func waitTick() {
-        guard step == .waiting, wait != nil else { return }
-        waitTicks += 1
-        if waitTicks % 2 == 0 { host.changed() }
-        switch wait?.evaluate(catalog: host.catalog(), now: now) {
+        guard step == .waiting, wait != nil, !canceling else { return }
+        let catalog = host.catalog()
+        switch wait?.evaluate(catalog: catalog, now: now, fresh: host.canMutate()) {
         case .waiting(let stalled):
             if stalled {
                 let text = "Still waiting for AWS. If your browser did not open, click Cancel and try again."
@@ -1055,29 +1140,49 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
             }
         case .signedIn:
             let then = waitThen
-            stopWaiting(); host.changed(); then?()
-        case .failed: endWaiting(error: waitFailure)
+            stopWaiting(); then?()
+        case .failed:
+            // The service's own sentence says why, when it left one.
+            let phase = (catalog["phase"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            endWaiting(error: phase.isEmpty ? waitFailure : waitHint.isEmpty ? phase : phase + " " + waitHint)
         case .timedOut:
-            cancelAttempt()
+            if let attempt = wait?.attempt, !attempt.isEmpty { cancelLate(attempt) }
             endWaiting(error: "The sign-in was not finished within 10 minutes, so TerminalDB stopped waiting. Try again when you are ready.")
         case nil: break
         }
     }
 
-    private func cancelAttempt() {
-        guard let attempt = wait?.attempt, !attempt.isEmpty else { return }
-        host.send("aws.signIn.cancel", ["signInAttempt": attempt]) { _ in }
+    // Cancel is only reported once the service confirms it.
+    private func cancelWaiting() {
+        guard !canceling else { return }
+        guard let attempt = wait?.attempt, !attempt.isEmpty else {
+            // Not acknowledged yet: the start reply ends its own attempt when it arrives.
+            endWaiting(error: nil); notice = "Sign-in canceled. Nothing you entered was lost."; validate(); return
+        }
+        canceling = true; cancel.isEnabled = false; serviceError = nil
+        waitingLabel.stringValue = "Canceling the sign-in…"; validate()
+        let sent = epoch
+        host.send("aws.signIn.cancel", ["signInAttempt": attempt]) { [weak self] result in
+            guard let self, self.epoch == sent, self.step == .waiting else { return }
+            self.canceling = false; self.cancel.isEnabled = true
+            if let error = result["error"] as? String {
+                self.cancelFailed = true; self.rebuild()
+                self.serviceError = "The sign-in could not be canceled. " + error; self.validate()
+                return
+            }
+            self.endWaiting(error: nil)
+            self.notice = "Sign-in canceled. Nothing you entered was lost."; self.validate()
+        }
     }
 
-    private func cancelWaiting() {
-        cancelAttempt()
+    private func stopWaitingWithoutCancel() {
         endWaiting(error: nil)
-        notice = "Sign-in canceled. Nothing you entered was lost."; validate()
+        notice = "TerminalDB stopped waiting. The sign-in was not canceled and may still finish in your browser."; validate()
     }
 
     private func endWaiting(error: String?) {
         let destination = waitReturn
-        stopWaiting(); host.changed()
+        stopWaiting()
         if destination == .directory { directoryState = .signInRequired }
         show(destination)
         serviceError = error; validate()
@@ -1088,6 +1193,8 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
     private var directoryTitle: String { AWSEditorSignIn.find(directorySignInID, in: host.catalog())?.title ?? "this sign-in" }
 
     func loadDirectory() {
+        // A reload keeps what was checked and typed.
+        for row in pairRows where row.existing == nil { keptSelection[AWSProfileEditorLogic.pairKey(row.account.id, row.role)] = (row.isChecked, row.name) }
         epoch += 1; directoryState = .loading; directoryError = ""; pairRows = []; directoryHeaders = []; serviceError = nil
         rebuild()
         send("aws.sso.directory", ["id": directorySignInID]) { [weak self] result in
@@ -1098,8 +1205,10 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
                 self.directoryError = error.isEmpty ? (code == "network" ? "AWS could not be reached. Check this Mac’s internet connection." : "Your accounts could not be loaded.") : error
             } else {
                 let directory = AWSDirectory(reply: result)
-                self.directoryState = directory.pairCount == 0 ? .empty : .loaded
-                if directory.pairCount > 0 { self.makePairRows(directory) }
+                let listed = directory.pairCount > 0 || directory.incomplete
+                self.directoryState = listed ? .loaded : .empty
+                self.directoryIncomplete = directory.incomplete
+                if listed { self.makePairRows(directory) }
             }
             self.rebuild()
         }
@@ -1109,7 +1218,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         let names = AWSProfileEditorLogic.defaultProfileNames(accounts: directory.accounts, existing: Set(directory.existing.keys),
                                                              taken: localNames.union(directory.existing.values))
         for view in directoryList.arrangedSubviews { directoryList.removeArrangedSubview(view); view.removeFromSuperview() }
-        pairRows = []; directoryHeaders = []
+        pairRows = []; directoryHeaders = []; unavailableNotes = []
         for account in directory.accounts {
             let title = NSMutableAttributedString(string: account.name, attributes: [.font: NSFont.boldSystemFont(ofSize: 12), .foregroundColor: NSColor.labelColor])
             let detail = [account.name == account.id ? "" : account.id, account.email].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -1123,11 +1232,22 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
             directoryList.addArrangedSubview(header)
             if !directoryHeaders.isEmpty { directoryList.setCustomSpacing(10, after: directoryList.arrangedSubviews[directoryList.arrangedSubviews.count - 2]) }
             directoryHeaders.append((header, account.id))
+            if account.rolesUnavailable {
+                let missing = NSTextField(labelWithString: "The roles for this account could not be loaded.")
+                missing.font = .systemFont(ofSize: 11); missing.textColor = .systemOrange; missing.lineBreakMode = .byTruncatingTail
+                missing.identifier = .init("aws-editor-roles-unavailable"); missing.setAccessibilityIdentifier("aws-editor-roles-unavailable")
+                let line = NSStackView(views: [missing]); line.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 0)
+                directoryList.addArrangedSubview(line); unavailableNotes.append((line, account))
+            }
             for role in account.roles {
                 let key = AWSProfileEditorLogic.pairKey(account.id, role)
                 let row = AWSEditorPairRow(account: account, role: role, existing: directory.existing[key], name: names[key] ?? "",
                                            target: self, action: #selector(pairToggled(_:)))
                 row.field.delegate = self
+                if row.existing == nil, let kept = keptSelection[key] {
+                    if !kept.name.isEmpty { row.field.stringValue = kept.name }
+                    row.check.state = kept.checked ? .on : .off; row.field.isHidden = !kept.checked
+                }
                 directoryList.addArrangedSubview(row.view)
                 row.view.widthAnchor.constraint(equalTo: directoryList.widthAnchor, constant: -16).isActive = true
                 pairRows.append(row)
@@ -1178,7 +1298,15 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
             } else { filterField.removeFromSuperview() }
             let region = NSStackView(views: [label("Default Region:"), profilesRegionBox, note("Optional. Applies to the profiles you add.", width: 150)])
             region.orientation = .horizontal; region.spacing = 8; region.alignment = .centerY
-            views += [tools, directoryScroll, region]
+            views += [tools, directoryScroll]
+            if directoryIncomplete {
+                directoryNote.stringValue = "This list is incomplete. AWS did not return every account or role."
+                let spacer = NSView(); spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+                let line = NSStackView(views: [directoryNote, spacer, loadAgain]); line.orientation = .horizontal; line.spacing = 8; line.alignment = .centerY
+                line.widthAnchor.constraint(equalToConstant: Self.inner).isActive = true
+                views.append(line)
+            }
+            views.append(region)
             setBody(views)
             applyFilter()
         }
@@ -1197,6 +1325,12 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
             let show = visible(row); row.view.isHidden = !show
             if show { shown.insert(row.account.id) }
         }
+        let terms = filterField.superview == nil ? [] : filterField.stringValue.lowercased().split(separator: " ")
+        for note in unavailableNotes {
+            let text = [note.account.name, note.account.id, note.account.email].joined(separator: " ").lowercased()
+            let show = terms.allSatisfy { text.contains($0) }; note.view.isHidden = !show
+            if show { shown.insert(note.account.id) }
+        }
         for header in directoryHeaders { header.view.isHidden = !shown.contains(header.accountID) }
         let selectable = pairRows.filter { $0.existing == nil && visible($0) }
         selectAll.isEnabled = selectable.contains { !$0.isChecked }; selectNone.isEnabled = selectable.contains(where: \.isChecked)
@@ -1213,6 +1347,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         for row in pairRows where row.existing == nil && visible(row) { row.check.state = on ? .on : .off; row.field.isHidden = !on }
         serviceError = nil; notice = nil; applyFilter(); validate()
     }
+    @objc func loadAgainClicked(_ sender: Any?) { guard !busy else { return }; loadDirectory() }
     @objc func selectAllClicked(_ sender: Any?) { setSelection(true) }
     @objc func selectNoneClicked(_ sender: Any?) { setSelection(false) }
 
@@ -1225,7 +1360,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         }
         guard !profiles.isEmpty else { return }
         setBusy(true)
-        send("aws.profile.add", ["signInId": directorySignInID, "profiles": profiles]) { [weak self] result in
+        send("aws.profile.add", ["signInId": directorySignInID, "profiles": profiles], late: { [weak self] in self?.changedLate($0) }) { [weak self] result in
             guard let self else { return }
             if let error = result["error"] as? String { self.fail(error); return }
             self.host.changed(); self.close()
@@ -1248,7 +1383,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         let name = trimmed(signInNameField), url = signInURL(), region = trimmed(ssoRegionBox)
         urlField.stringValue = url
         setBusy(true)
-        send("aws.signIn.save", ["id": original.id, "name": name, "startURL": url, "region": region]) { [weak self] result in
+        send("aws.signIn.save", ["id": original.id, "name": name, "startURL": url, "region": region], late: { [weak self] in self?.changedLate($0) }) { [weak self] result in
             guard let self else { return }
             if let error = result["error"] as? String { self.fail(error); return }
             self.host.changed(); self.close()
@@ -1287,7 +1422,8 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
             guard let self, self.step == .editProfile else { return }
             let directory = AWSDirectory(reply: result)
             if result["error"] == nil, result["code"] == nil, directory.pairCount > 0 {
-                self.editDirectory = directory; self.setIdentityHint("")
+                self.editDirectory = directory
+                self.setIdentityHint(directory.incomplete ? "AWS did not return every account or role, so this list may be incomplete." : "")
                 self.applyDirectoryChoices(adopt: true)
             } else {
                 self.setIdentityHint(result["code"] as? String == "signInRequired"
@@ -1385,7 +1521,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         let changes = profileChanges()
         guard !changes.isEmpty else { return }
         setBusy(true)
-        send("aws.profile.update", ["profileId": original.id, "name": original.name, "changes": changes]) { [weak self] result in
+        send("aws.profile.update", ["profileId": original.id, "name": original.name, "changes": changes], late: { [weak self] in self?.changedLate($0) }) { [weak self] result in
             guard let self else { return }
             if let error = result["error"] as? String { self.fail(error); return }
             self.host.changed(); self.close()
