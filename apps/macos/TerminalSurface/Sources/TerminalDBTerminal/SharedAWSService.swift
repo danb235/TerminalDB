@@ -230,6 +230,9 @@ private struct SharedAWSLocalSource: Codable {
 // `signedInAt` (rather than an existing one being reused).
 struct SharedAWSSessionRecord: Codable, Equatable {
     static let defaultDuration: Double = 28_800
+    // AWS documents 12 hours as the sign-in session length of an IAM user or
+    // role signed in with `aws login`, unless an administrator changed it.
+    static let consoleDefaultDuration: Double = 43_200
     static let minimumDuration: Double = 900
     static let maximumDuration: Double = 7_776_000
     static let sources: Set<String> = ["default", "learned", "custom"]
@@ -527,23 +530,26 @@ final class SharedAWSService {
                     // "ssoSessionId" is accepted too because peer requests also
                     // use "sessionId" for the terminal session.
                     guard let id = (payload["ssoSessionId"] ?? payload["sessionId"]) as? String, Self.validID(id) else {
-                        throw PeerFailure("Choose an AWS SSO session.")
+                        throw PeerFailure("Choose an AWS sign-in.")
                     }
-                    guard try self.sessionGroups(try self.localProfiles())[id] != nil ||
+                    // A console sign-in is identified by its profile id.
+                    let console = try self.localProfiles().contains { $0.id == id && $0.kind == "login" }
+                    guard try console || self.sessionGroups(try self.localProfiles())[id] != nil ||
                             self.configuration.ssoSessions().contains(where: { Self.sessionKey($0) == id }) else {
-                        throw PeerFailure("This AWS SSO session is no longer configured on this Mac.")
+                        throw PeerFailure("This AWS sign-in is no longer configured on this Mac.")
                     }
-                    var record = self.document.sessions?[id] ?? SharedAWSSessionRecord()
+                    let automatic = console ? SharedAWSSessionRecord.consoleDefaultDuration : SharedAWSSessionRecord.defaultDuration
+                    var record = console ? self.loginRecord(id) : self.document.sessions?[id] ?? SharedAWSSessionRecord()
                     let value = payload["duration"]
                     if value == nil || value is NSNull {
-                        record.duration = SharedAWSSessionRecord.defaultDuration; record.durationSource = "default"
+                        record.duration = automatic; record.durationSource = "default"
                     } else {
                         guard !Self.isBoolean(value), let number = value as? NSNumber, number.doubleValue.isFinite else {
                             throw PeerFailure("Enter the AWS session length in seconds.")
                         }
                         let seconds = number.doubleValue
                         if seconds == 0 {
-                            record.duration = SharedAWSSessionRecord.defaultDuration; record.durationSource = "default"
+                            record.duration = automatic; record.durationSource = "default"
                         } else {
                             guard seconds >= SharedAWSSessionRecord.minimumDuration, seconds <= SharedAWSSessionRecord.maximumDuration else {
                                 throw PeerFailure("Choose an AWS session length from 15 minutes to 90 days.")
@@ -1097,16 +1103,33 @@ final class SharedAWSService {
     }
     // A console login has no session of its own to time. Its record only
     // notes when this Mac saw it start and when a check found it over.
-    private func recordLoginStart(_ id: String) {
+    // The record of a console (`aws login`) sign-in, keyed by its profile id.
+    // Until a length is learned or chosen, it lasts the console default.
+    private func loginRecord(_ id: String) -> SharedAWSSessionRecord {
         var record = document.sessions?[id] ?? SharedAWSSessionRecord()
+        if record.durationSource == "default" { record.duration = SharedAWSSessionRecord.consoleDefaultDuration }
+        return record
+    }
+    private func recordLoginStart(_ id: String) {
+        var record = loginRecord(id)
         record.signedInAt = Date().timeIntervalSince1970; record.fresh = true; record.endedAt = nil
         setSession(id, record)
         try? save()
     }
     private func recordLoginEnd(_ profile: AWSProfileDescriptor) {
-        var record = document.sessions?[profile.id] ?? SharedAWSSessionRecord()
+        var record = loginRecord(profile.id)
         guard !record.ended else { return }
-        record.endedAt = Date().timeIntervalSince1970
+        let now = Date().timeIntervalSince1970
+        record.endedAt = now
+        // The same rules as an SSO session: only an AWS refusal of a sign-in
+        // this Mac timed says anything about length. A removed login cache
+        // (`aws logout`) does not, and a chosen length is never replaced.
+        let rejectedByAWS = configuration.loginCacheStatus(for: profile).present
+        if rejectedByAWS, record.fresh, let start = record.signedInAt, record.durationSource != "custom", now - start < record.duration - 60 {
+            let minimum = SharedAWSSessionRecord.minimumDuration
+            record.duration = max(minimum, floor((now - start) / minimum) * minimum)
+            record.durationSource = "learned"
+        }
         setSession(profile.id, record)
         try? save()
     }
@@ -1275,7 +1298,7 @@ final class SharedAWSService {
         for profile in local where profile.kind == "login" && seen.insert(profile.id).inserted {
             let cache = configuration.loginCacheStatus(for: profile)
             if let file = configuration.loginCacheFile(for: profile) { files.append(file) }
-            let record = document.sessions?[profile.id]
+            let record = loginRecord(profile.id)
             let state: String
             if signInProfile == profile.id { state = "signingIn" }
             else if !cache.present || confirmedEnded(profile.id, profileIDs: [profile.id]) { state = "signedOut" }
@@ -1284,14 +1307,16 @@ final class SharedAWSService {
             let resource = profile.loginSession.split(separator: ":", maxSplits: 5, omittingEmptySubsequences: false).last.map(String.init) ?? ""
             let start: [String: Any] = document.sources[profile.id] != nil ? ["profileId": profile.id] : ["profileId": profile.id, "enroll": false]
             // AWS CLI stores only 15 minute credentials and refresh material
-            // for a console login, not when the login itself ends. No end
-            // time is reported rather than guessing one.
+            // for a console login, not when the login itself ends. As with
+            // SSO, the end is estimated from the last sign-in this Mac saw
+            // and the sign-in session length, which the user can correct.
             var entry: [String: Any] = ["id": profile.id, "kind": "console", "name": profile.name,
                                         "detail": resource.split(separator: "/").last.map(String.init) ?? resource,
-                                        "startURL": "", "region": "", "profileIds": [profile.id], "state": state, "endIsEstimate": false,
-                                        "canRestart": false, "canConfigure": false, "editable": writable && native.contains(profile.id), "start": start]
-            if state == "signedIn", let start = record?.signedInAt { entry["signedInAt"] = start }
-            if record?.ended == true, let ended = record?.endedAt { entry["endedAt"] = ended }
+                                        "startURL": "", "region": "", "profileIds": [profile.id], "state": state, "endIsEstimate": true,
+                                        "duration": record.duration, "durationSource": record.durationSource,
+                                        "canRestart": false, "canConfigure": true, "editable": writable && native.contains(profile.id), "start": start]
+            if let start = record.signedInAt { entry["signedInAt"] = start; entry["expectedEnd"] = start + record.duration }
+            if let ended = record.endedAt { entry["endedAt"] = ended }
             result.append(SharedAWSSignIn(id: profile.id, kind: "console", state: state, profiles: local.filter { $0.id == profile.id }, entry: entry))
         }
         statusWatchQueue.async { [weak self] in self?.watchedCacheFiles = files.sorted { $0.path < $1.path } }
@@ -1326,15 +1351,20 @@ final class SharedAWSService {
         signInStates = states
     }
     // A console login refreshed after its confirmed end means the user ran
-    // `aws login` again. When that happened is not recorded by AWS CLI.
+    // `aws login` again, as `reconcileSessions` notices `aws sso login`. The
+    // cache file's write time stands in for the sign-in time. AWS CLI also
+    // rewrites that file on each credential refresh, so the time can be late
+    // and such a sign-in is not used to learn the session length.
     private func reconcileLogins(_ local: [AWSProfileDescriptor]) {
         var changed = false
         var renew: Set<String> = []
         for profile in local where profile.kind == "login" && profile.id != signInProfile {
-            guard var record = document.sessions?[profile.id], record.ended, let endedAt = record.endedAt else { continue }
+            guard document.sessions?[profile.id] != nil else { continue }
+            var record = loginRecord(profile.id)
+            guard record.ended, let endedAt = record.endedAt else { continue }
             let cache = configuration.loginCacheStatus(for: profile)
             guard cache.readable, cache.refreshable || cache.credentialsCurrent, let modified = cache.modifiedAt, modified > endedAt else { continue }
-            record.signedInAt = nil; record.fresh = false; record.endedAt = nil
+            record.signedInAt = modified; record.fresh = false; record.endedAt = nil
             setSession(profile.id, record); changed = true
             if sourceChecks[profile.id]?.state == .signInRequired { sourceChecks.removeValue(forKey: profile.id) }
             if document.sources[profile.id] != nil { renew.insert(profile.id) }
@@ -3258,9 +3288,12 @@ enum SharedAWSServiceTests {
         try check(same(legacyEntry["start"], ["profileId": legacy, "enroll": false]) && legacyEntry["canRestart"] as? Bool == false && legacyEntry["editable"] as? Bool == true)
         try check(teamEntry["profileIds"] as? [String] == [alpha] && same(teamEntry["start"], ["ssoSession": "team"]) && teamEntry["state"] as? String == "signedOut")
         try check(webEntry["id"] as? String == web && webEntry["kind"] as? String == "console" && webEntry["detail"] as? String == "synthetic-web" && webEntry["profileIds"] as? [String] == [web])
-        try check(webEntry["state"] as? String == "signedOut" && webEntry["endIsEstimate"] as? Bool == false && webEntry["expectedEnd"] == nil && webEntry["signedInAt"] == nil)
-        try check(webEntry["canRestart"] as? Bool == false && webEntry["canConfigure"] as? Bool == false && webEntry["editable"] as? Bool == true)
-        try check(webEntry["durationSource"] == nil && webEntry["duration"] == nil && same(webEntry["start"], ["profileId": web, "enroll": false]))
+        // A console sign-in's end is an estimate too: 12 hours unless the
+        // user says otherwise, and no end at all before a sign-in is seen.
+        try check(webEntry["state"] as? String == "signedOut" && webEntry["endIsEstimate"] as? Bool == true && webEntry["expectedEnd"] == nil && webEntry["signedInAt"] == nil && webEntry["endedAt"] == nil)
+        try check(webEntry["canRestart"] as? Bool == false && webEntry["canConfigure"] as? Bool == true && webEntry["editable"] as? Bool == true)
+        try check(webEntry["durationSource"] as? String == "default" && webEntry["duration"] as? Double == 43_200 && SharedAWSSessionRecord.consoleDefaultDuration == 43_200)
+        try check(same(webEntry["start"], ["profileId": web, "enroll": false]))
         try check(initial["configWritable"] as? Bool == true && initial["configIssue"] as? String == "" && initial["pendingSignIn"] == nil)
         // The older per-session view still lists sessions that have profiles.
         try check((initial["ssoSessions"] as? [[String: Any]])?.map { $0["name"] as? String ?? "?" } == ["", "team"])
@@ -3371,8 +3404,94 @@ enum SharedAWSServiceTests {
         try check(try request("aws.signIn.start", ["profileId": web, "enroll": false])["accepted"] as? Bool == true)
         let webSignedIn = try waitFor { signIn($0, "web")["state"] as? String == "signedIn" && state($0, web) == "ready" }
         try check((webSignedIn["sources"] as? [String])?.isEmpty == true && abs((signIn(webSignedIn, "web")["signedInAt"] as? Double ?? 0) - Date().timeIntervalSince1970) < 30)
-        try check(signIn(webSignedIn, "web")["expectedEnd"] == nil && signIn(webSignedIn, "web")["endIsEstimate"] as? Bool == false)
+        let webStart = signIn(webSignedIn, "web")["signedInAt"] as? Double ?? 0
+        try check(signIn(webSignedIn, "web")["expectedEnd"] as? Double == webStart + 43_200 && signIn(webSignedIn, "web")["endIsEstimate"] as? Bool == true)
+        try check(signIn(webSignedIn, "web")["endedAt"] == nil && signIn(webSignedIn, "web")["durationSource"] as? String == "default")
         try check(try secretFree(webSignedIn) && text() == original)
+        // The status cache every window reads carries the console estimate.
+        var statusWeb: [String: Any] = [:]
+        let statusWebDeadline = Date().addingTimeInterval(5)
+        while statusWeb["expectedEnd"] == nil && Date() < statusWebDeadline {
+            statusWeb = ((service.status()["catalog"] as? [String: Any])?["signIns"] as? [[String: Any]] ?? []).first { $0["id"] as? String == web } ?? [:]
+            if statusWeb["expectedEnd"] == nil { settle(0.05) }
+        }
+        try check(statusWeb["expectedEnd"] as? Double == webStart + 43_200 && statusWeb["signedInAt"] as? Double == webStart && statusWeb["endIsEstimate"] as? Bool == true)
+        try check(statusWeb["duration"] as? Double == 43_200 && statusWeb["durationSource"] as? String == "default" && statusWeb["canConfigure"] as? Bool == true)
+
+        // Its length is set and reset like an SSO session's, by sign-in id.
+        let webCustom = signIn(try request("aws.session.configure", ["ssoSessionId": web, "duration": 7200]), "web")
+        try check(webCustom["duration"] as? Double == 7200 && webCustom["durationSource"] as? String == "custom" && webCustom["expectedEnd"] as? Double == webStart + 7200)
+        for invalid in [60, 7_776_001, "7200", true] as [Any] {
+            try check(try request("aws.session.configure", ["ssoSessionId": web, "duration": invalid])["error"] != nil)
+        }
+        try check(try request("aws.session.configure", ["ssoSessionId": String(repeating: "0", count: 64), "duration": 7200])["error"] != nil)
+        try check(signIn(try request("aws.session.configure", ["sessionId": web, "duration": 900]), "web")["expectedEnd"] as? Double == webStart + 900)
+        try check(signIn(try request("aws.session.configure", ["ssoSessionId": web, "duration": 7_776_000]), "web")["duration"] as? Double == 7_776_000)
+        _ = try request("aws.session.configure", ["ssoSessionId": web, "duration": 7200])
+        // AWS refusing the sign-in ends it. A chosen length is never replaced
+        // by a learned one.
+        let loginCache = root.appendingPathComponent(".aws/login/cache/" + SHA256.hash(data: Data("arn:aws:iam::123456789012:user/synthetic-web".utf8)).map { String(format: "%02x", $0) }.joined() + ".json")
+        try check(files.fileExists(atPath: loginCache.path))
+        func refuseWeb() throws -> [String: Any] {
+            try Data("auth".utf8).write(to: failure)
+            defer { try? files.removeItem(at: failure) }
+            try check(try request("aws.check", ["profileId": web, "manual": true])["accepted"] as? Bool == true)
+            return signIn(try waitFor { state($0, web) == "signInRequired" }, "web")
+        }
+        func signInWeb() throws -> [String: Any] {
+            try check(try request("aws.signIn.start", ["profileId": web, "enroll": false])["accepted"] as? Bool == true)
+            return signIn(try waitFor { signIn($0, "web")["state"] as? String == "signedIn" && state($0, web) == "ready" }, "web")
+        }
+        let webEnded = try refuseWeb()
+        try check(webEnded["state"] as? String == "signedOut" && abs((webEnded["endedAt"] as? Double ?? 0) - Date().timeIntervalSince1970) < 30)
+        try check(webEnded["duration"] as? Double == 7200 && webEnded["durationSource"] as? String == "custom" && webEnded["signedInAt"] as? Double == webStart)
+        // Signed out, it is not checked again on its own.
+        let endedWebExports = exports("web")
+        service.runAccessCheckPass(now: Date().timeIntervalSince1970 + 3 * SharedAWSService.accessRecheckInterval)
+        settle()
+        try check(exports("web") == endedWebExports)
+        // `aws login` run in a terminal is noticed from the login cache. The
+        // new sign-in is timed from when that file was written.
+        settle(0.05)
+        let loginBytes = try Data(contentsOf: loginCache)
+        try loginBytes.write(to: loginCache)
+        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: loginCache.path)
+        let webExternal = signIn(try waitFor { signIn($0, "web")["state"] as? String == "signedIn" && state($0, web) == "ready" }, "web")
+        let externalStart = webExternal["signedInAt"] as? Double ?? 0
+        let written = ((try files.attributesOfItem(atPath: loginCache.path))[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        try check(abs(externalStart - written) < 0.01 && externalStart > (webEnded["endedAt"] as? Double ?? .infinity) && webExternal["endedAt"] == nil)
+        try check(webExternal["expectedEnd"] as? Double == externalStart + 7200 && exports("web") == endedWebExports + 1)
+        try check((try request("aws.catalog")["sources"] as? [String])?.isEmpty == true)
+        // Resetting to automatic means 12 hours for a console sign-in.
+        for reset in [["ssoSessionId": web], ["ssoSessionId": web, "duration": 0], ["ssoSessionId": web, "duration": NSNull()]] as [[String: Any]] {
+            _ = try request("aws.session.configure", ["ssoSessionId": web, "duration": 3600])
+            let automatic = signIn(try request("aws.session.configure", reset), "web")
+            try check(automatic["duration"] as? Double == 43_200 && automatic["durationSource"] as? String == "default" && automatic["expectedEnd"] as? Double == externalStart + 43_200)
+        }
+        // The write time of the cache can be later than the real sign-in, so
+        // a sign-in noticed this way teaches nothing about the length.
+        let externalEnded = try refuseWeb()
+        try check(externalEnded["state"] as? String == "signedOut" && externalEnded["duration"] as? Double == 43_200 && externalEnded["durationSource"] as? String == "default")
+        // A deliberate sign-out (the login cache is gone) teaches nothing either.
+        let timed = try signInWeb()
+        try check((timed["signedInAt"] as? Double ?? 0) > externalStart && timed["endedAt"] == nil && timed["expectedEnd"] as? Double == (timed["signedInAt"] as? Double ?? 0) + 43_200)
+        try files.removeItem(at: loginCache)
+        let loggedOut = try refuseWeb()
+        try check(loggedOut["state"] as? String == "signedOut" && loggedOut["endedAt"] != nil && loggedOut["duration"] as? Double == 43_200 && loggedOut["durationSource"] as? String == "default")
+        // A sign-in timed here and then refused by AWS early shortens the
+        // estimate, in whole 15 minute steps.
+        let relearn = try signInWeb()
+        let learned = try refuseWeb()
+        try check(learned["duration"] as? Double == SharedAWSSessionRecord.minimumDuration && learned["durationSource"] as? String == "learned")
+        try check(learned["expectedEnd"] as? Double == (relearn["signedInAt"] as? Double ?? 0) + SharedAWSSessionRecord.minimumDuration && learned["endedAt"] != nil)
+        // The SSO sessions were not touched by any of this.
+        let afterConsoleTiming = try request("aws.catalog")
+        try check(signIn(afterConsoleTiming, "team")["duration"] as? Double == signIn(webSignedIn, "team")["duration"] as? Double && signIn(afterConsoleTiming, "team")["durationSource"] as? String == signIn(webSignedIn, "team")["durationSource"] as? String)
+        try check(signIn(afterConsoleTiming, "team")["signedInAt"] as? Double == signIn(webSignedIn, "team")["signedInAt"] as? Double && signIn(afterConsoleTiming, "team")["state"] as? String == "signedIn")
+        try check(signIn(afterConsoleTiming, "empty")["duration"] as? Double == 7200 && signIn(afterConsoleTiming, "empty")["durationSource"] as? String == "custom")
+        _ = try request("aws.session.configure", ["ssoSessionId": web])
+        let webAgain = try signInWeb()
+        try check(webAgain["duration"] as? Double == 43_200 && webAgain["durationSource"] as? String == "default" && (try secretFree(try request("aws.catalog"))) && (try text()) == original)
 
         // Accounts and roles of a sign-in, from a loopback stand-in for the
         // access portal that accepts only the fixture's cached token.
@@ -3592,7 +3711,8 @@ enum SharedAWSServiceTests {
         try check(consoleAdded["pendingSignIn"] == nil && consoleAdded["signInProfile"] as? String == "" && (try pendingFiles()).isEmpty)
         let consoleEntry = signIn(consoleAdded, "console new")
         try check(consoleEntry["id"] as? String == consoleID && consoleEntry["kind"] as? String == "console" && consoleEntry["state"] as? String == "signedIn" && consoleEntry["detail"] as? String == "synthetic-console")
-        try check(abs((consoleEntry["signedInAt"] as? Double ?? 0) - Date().timeIntervalSince1970) < 30 && consoleEntry["expectedEnd"] == nil && consoleEntry["endIsEstimate"] as? Bool == false)
+        try check(abs((consoleEntry["signedInAt"] as? Double ?? 0) - Date().timeIntervalSince1970) < 30 && consoleEntry["expectedEnd"] as? Double == (consoleEntry["signedInAt"] as? Double ?? 0) + 43_200 && consoleEntry["endIsEstimate"] as? Bool == true)
+        try check(consoleEntry["canConfigure"] as? Bool == true && consoleEntry["duration"] as? Double == 43_200 && consoleEntry["durationSource"] as? String == "default")
         let consoleChecked = try waitFor { state($0, consoleID) == "ready" }
         try check((consoleChecked["sources"] as? [String])?.isEmpty == true && (try secretFree(consoleChecked)))
         let consoleCall = calls().last { $0["operation"] as? String == "login" && $0["profile"] as? String == "console new" }

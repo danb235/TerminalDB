@@ -118,10 +118,11 @@ enum AWSStatusTests {
             "accessToken": "tdb-test-must-not-enter-status", "refreshToken": ["tdb-test-must-not-enter-status"]]
         let console: [String: Any] = [
             "id": receiver.id, "kind": "console", "name": "console", "detail": "synthetic", "startURL": "", "region": "",
-            "profileIds": [receiver.id], "state": "signedOut", "endIsEstimate": false, "canRestart": false, "canConfigure": false,
+            "profileIds": [receiver.id], "state": "signedIn", "endIsEstimate": true, "canRestart": false, "canConfigure": true,
+            "signedInAt": now.timeIntervalSince1970 - 300, "expectedEnd": now.timeIntervalSince1970 + 42_900, "duration": 43_200.0, "durationSource": "default",
             "editable": false, "start": ["profileId": receiver.id, "enroll": false, "descriptor": ["secret": "tdb-test-must-not-enter-status"]],
             // A field of the wrong type is dropped rather than passed through.
-            "expectedEnd": "tdb-test-must-not-enter-status", "canRestartReason": "tdb-test-must-not-enter-status"]
+            "endedAt": "tdb-test-must-not-enter-status", "canRestartReason": "tdb-test-must-not-enter-status"]
         var full = catalog
         full["signIns"] = [signIn, console]
         full["ssoSessions"] = [["id": sessionID, "name": "shared-session", "startURL": "https://example.awsapps.com/start",
@@ -146,10 +147,13 @@ enum AWSStatusTests {
         try check(NSDictionary(dictionary: cachedSignIns.first ?? [:]).isEqual(to: expected))
         var expectedConsole = console
         expectedConsole["start"] = ["profileId": receiver.id, "enroll": false]
-        expectedConsole.removeValue(forKey: "expectedEnd"); expectedConsole.removeValue(forKey: "canRestartReason")
+        expectedConsole.removeValue(forKey: "endedAt"); expectedConsole.removeValue(forKey: "canRestartReason")
         try check(NSDictionary(dictionary: cachedSignIns.last ?? [:]).isEqual(to: expectedConsole))
         // Booleans stay booleans and numbers stay numbers through the cache.
-        try check(cachedSignIns.first?["endIsEstimate"] as? Bool == true && cachedSignIns.last?["endIsEstimate"] as? Bool == false)
+        try check(cachedSignIns.first?["endIsEstimate"] as? Bool == true && cachedSignIns.last?["endIsEstimate"] as? Bool == true)
+        // A console sign-in's estimate and length reach every window too.
+        try check(cachedSignIns.last?["expectedEnd"] as? Double == now.timeIntervalSince1970 + 42_900 && cachedSignIns.last?["signedInAt"] as? Double == now.timeIntervalSince1970 - 300)
+        try check(cachedSignIns.last?["duration"] as? Double == 43_200 && cachedSignIns.last?["durationSource"] as? String == "default" && cachedSignIns.last?["canConfigure"] as? Bool == true)
         try check(cachedSignIns.first?["expectedEnd"] as? Double == now.timeIntervalSince1970 + 3000)
         let cachedSessions = cached["ssoSessions"] as? [[String: Any]] ?? []
         try check(cachedSessions.count == 1 && cachedSessions[0]["id"] as? String == sessionID && cachedSessions[0]["state"] as? String == "signedIn")
