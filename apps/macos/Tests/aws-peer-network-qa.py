@@ -259,6 +259,27 @@ def main():
             assert "error" in remote.request("aws.credentials", profileId=profile_id)
             assert "error" in remote.request("aws.sync.export")
             assert "error" in remote.request("aws.sync.import", bundle={})
+            # Editing the AWS configuration and listing a sign-in's accounts
+            # belong to the Mac that owns the configuration, even for the
+            # paired Mac that controls the session.
+            before_config = (roots[0] / "aws-fixture/config").read_bytes()
+            local_only = {
+                "aws.signIn.save": dict(name="remote-added", startURL="https://example.awsapps.com/start", region="us-east-1"),
+                "aws.signIn.delete": dict(id="0" * 64, deleteProfiles=True),
+                "aws.sso.directory": dict(id="0" * 64),
+                "aws.profile.add": dict(signInId="0" * 64, profiles=[dict(name="remote-added", accountId="123456789012", roleName="ReadOnly")]),
+                "aws.console.add": dict(name="remote-added", region="us-east-1"),
+                "aws.profile.update": dict(profileId=profile_id, name="fixture", changes=dict(name="remote-renamed")),
+                "aws.profile.delete": dict(profileId=profile_id, name="fixture"),
+                "aws.session.configure": dict(ssoSessionId="0" * 64, duration=3600),
+                "aws.signIn.start": dict(ssoSession="fixture"),
+            }
+            for operation, arguments in local_only.items():
+                assert remote.request(operation, **arguments).get("error") == "Manage AWS access on this Mac.", operation
+            assert (roots[0] / "aws-fixture/config").read_bytes() == before_config
+            allowed = remote.request("aws.status")["capabilities"]["allowedOperations"]
+            assert not set(local_only) & set(allowed)
+            assert set(local_only) <= set(locals_[0].request("aws.status")["capabilities"]["allowedOperations"])
             checks += 1
 
             for root in roots:

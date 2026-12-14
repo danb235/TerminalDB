@@ -83,6 +83,9 @@ struct SharedAWSCommandFailure: Error {
         // A positively identified permission/network cause takes precedence:
         // refresh wrappers can contain both expiry text and the real failure.
         if has("your session has expired or credentials have changed. please reauthenticate using 'aws login'.") ||
+            has("your session has expired. please reauthenticate using 'aws login'.") ||
+            has("please reauthenticate with your new password using 'aws login'.") ||
+            (has("unable to load a existing login session for session ") && has("please reauthenticate with 'aws login'.")) ||
             has("the sso session associated with this profile has expired or is otherwise invalid. to refresh this sso session run aws sso login") ||
             (has("error loading sso token: token for ") && has(" does not exist")) ||
             (has("invalidgrant") && has("createtoken")) {
@@ -151,6 +154,10 @@ enum SharedAWSChecksTests {
             ("aws: [ERROR]: Error when retrieving token from sso: Token has expired and refresh failed\n", .signInRequired, true),
             ("Token has expired and refresh failed: an unknown underlying failure", .signInRequired, true),
             ("Error loading SSO Token: Token for synthetic does not exist", .signInRequired, false),
+            ("Your session has expired. Please reauthenticate using 'aws login'.", .signInRequired, false),
+            ("Unable to refresh login credentials because of a change in your password. Please reauthenticate with your new password using 'aws login'.", .signInRequired, false),
+            ("Error loading login session token: Unable to load a existing login session for session synthetic, Please reauthenticate with 'aws login'.", .signInRequired, false),
+            ("Unable to create or refresh login credentials due to insufficient permissions. You may be missing permission for the 'signin:CreateOAuth2Token' action.", .checkFailed, false),
             ("An error occurred (InvalidGrantException) when calling the CreateToken operation", .signInRequired, false),
             ("Error when retrieving token from sso: Could not connect to the endpoint URL: synthetic", .networkUnavailable, false),
             ("Read timeout on endpoint URL: synthetic", .networkUnavailable, false),

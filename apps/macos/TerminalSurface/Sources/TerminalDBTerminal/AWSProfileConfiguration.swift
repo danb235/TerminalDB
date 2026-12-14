@@ -73,6 +73,55 @@ struct AWSSSOSessionCacheStatus: Equatable {
     var modifiedAt: Double?
 }
 
+// One IAM Identity Center sign-in: a named sso-session, or a legacy start
+// URL when `name` is empty.
+struct AWSSSOSessionReference: Equatable {
+    var name: String
+    var startURL: String
+    var region: String
+
+    static func validRegion(_ value: String) -> Bool {
+        value.utf8.count <= 64 && value.range(of: #"^[a-z0-9]+(?:-[a-z0-9]+)+-[0-9]+$"#, options: .regularExpression) != nil
+    }
+    static func validStartURL(_ value: String) -> Bool {
+        guard value.utf8.count <= 2048, !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || CharacterSet.whitespaces.contains($0) }),
+              let url = URLComponents(string: value), url.scheme == "https", url.host?.isEmpty == false,
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { return false }
+        return true
+    }
+    var valid: Bool {
+        (name.isEmpty || AWSProfileDescriptor.validName(name)) && Self.validStartURL(startURL) && Self.validRegion(region)
+    }
+}
+
+// Metadata about one console-login (`aws login`) token cache. The cache
+// holds 15 minute credentials plus refresh material. AWS does not store the
+// overall session end there, so none is reported.
+struct AWSLoginCacheStatus: Equatable {
+    var present = false
+    var readable = false
+    var refreshable = false
+    var credentialsCurrent = false
+    var modifiedAt: Double?
+}
+
+// One profile section of ~/.aws/config as TerminalDB sees it. `descriptor`
+// is nil for sections it does not manage (static keys, role chains, and so on).
+struct AWSConfiguredProfile: Equatable {
+    var name: String
+    var descriptor: AWSProfileDescriptor?
+    var ssoSessionName: String
+    var ssoStartURL: String
+    var ssoRegion: String
+}
+
+struct AWSNewSSOProfile: Equatable {
+    var name: String
+    var accountID: String
+    var roleName: String
+    var region: String
+}
+
 struct AWSProfileInstallation: Codable, Equatable {
     var descriptor: AWSProfileDescriptor
     var targetName: String
@@ -91,17 +140,23 @@ final class AWSProfileConfiguration {
     let configURL: URL
     let root: URL
     private let ssoCacheURL: URL
+    private let loginCacheURL: URL
     private static let maximumBytes = 1_048_576
+    static let maximumProfiles = 128
     private static let unsafeAuthentication = Set(["aws_access_key_id", "aws_secret_access_key", "aws_session_token", "aws_security_token", "credential_process", "credential_source", "source_profile", "role_arn", "web_identity_token_file"])
     private static let sourceKeys = Set(["sso_session", "sso_start_url", "sso_region", "sso_account_id", "sso_role_name", "login_session"])
 
-    init(configURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".aws/config"), root: URL = PeerPaths.root.appendingPathComponent("aws-profiles"), ssoCacheURL: URL? = nil) {
+    init(configURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".aws/config"), root: URL = PeerPaths.root.appendingPathComponent("aws-profiles"), ssoCacheURL: URL? = nil, loginCacheURL: URL? = nil) {
         self.configURL = configURL; self.root = root
-        self.ssoCacheURL = ssoCacheURL ?? (SharedAccountCodeIdentity.fixture ? root.deletingLastPathComponent() : FileManager.default.homeDirectoryForCurrentUser).appendingPathComponent(".aws/sso/cache")
+        let home = SharedAccountCodeIdentity.fixture ? root.deletingLastPathComponent() : FileManager.default.homeDirectoryForCurrentUser
+        self.ssoCacheURL = ssoCacheURL ?? home.appendingPathComponent(".aws/sso/cache")
+        self.loginCacheURL = loginCacheURL ?? home.appendingPathComponent(".aws/login/cache")
     }
 
     func discover() throws -> [AWSProfileDescriptor] {
-        let document = try INI(data: read(configURL, missing: true) ?? Data())
+        try discover(in: INI(data: read(configURL, missing: true) ?? Data()))
+    }
+    private func discover(in document: INI) throws -> [AWSProfileDescriptor] {
         var result: [AWSProfileDescriptor] = []
         for section in document.sections {
             guard let name = section.profileName, let descriptor = try descriptor(name: name, fields: section.fields, document: document) else { continue }
@@ -110,8 +165,33 @@ final class AWSProfileConfiguration {
         for installation in try installations() where installation.originalProfile != nil && !result.contains(where: { $0.id == installation.descriptor.id && $0.name == installation.descriptor.name }) {
             result.append(installation.descriptor)
         }
-        guard result.count <= 128 else { throw PeerFailure("Too many AWS profiles are configured.") }
+        guard result.count <= Self.maximumProfiles else { throw PeerFailure("Too many AWS profiles are configured.") }
         return result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    // Every profile section, including ones TerminalDB does not manage, so
+    // callers can detect name collisions and what still uses an sso-session.
+    func configuredProfiles() throws -> [AWSConfiguredProfile] {
+        let document = try INI(data: read(configURL, missing: true) ?? Data())
+        return try document.sections.compactMap { section in
+            guard let name = section.profileName else { return nil }
+            return AWSConfiguredProfile(name: name, descriptor: try descriptor(name: name, fields: section.fields, document: document),
+                                        ssoSessionName: section.fields["sso_session"] ?? "", ssoStartURL: section.fields["sso_start_url"] ?? "",
+                                        ssoRegion: section.fields["sso_region"] ?? "")
+        }
+    }
+
+    // Named sso-session sections that are complete and safe to sign in to.
+    func ssoSessions() throws -> [AWSSSOSessionReference] {
+        try Self.ssoSessions(in: INI(data: read(configURL, missing: true) ?? Data()))
+    }
+    private static func ssoSessions(in document: INI) -> [AWSSSOSessionReference] {
+        document.sections.compactMap { section in
+            guard section.name.hasPrefix("sso-session ") else { return nil }
+            let session = AWSSSOSessionReference(name: String(section.name.dropFirst(12)), startURL: section.fields["sso_start_url"] ?? "", region: section.fields["sso_region"] ?? "")
+            guard !session.name.isEmpty, session.valid, !unsafeAuthentication.contains(where: { section.fields[$0] != nil }) else { return nil }
+            return session
+        }
     }
 
     func configuredNames() throws -> [String] {
@@ -216,19 +296,30 @@ final class AWSProfileConfiguration {
         Insecure.SHA1.hash(data: Data((session ?? startURL).utf8)).map { String(format: "%02x", $0) }.joined() + ".json"
     }
 
-    // The token cache file that belongs to this profile's SSO session.
-    func ssoSessionCacheFile(for profile: AWSProfileDescriptor) -> URL? {
+    // The sign-in this profile uses on this Mac, or nil for a non-SSO profile.
+    func sessionReference(for profile: AWSProfileDescriptor) -> AWSSSOSessionReference? {
         guard profile.kind == "sso" else { return nil }
         let session: String?
         do { session = try resolvedSSOSessionName(for: profile) } catch { return nil }
-        return ssoCacheURL.appendingPathComponent(Self.ssoCacheFilename(session: session, startURL: profile.ssoStartURL))
+        return AWSSSOSessionReference(name: session ?? "", startURL: profile.ssoStartURL, region: profile.ssoRegion)
+    }
+    func ssoSessionCacheFile(for session: AWSSSOSessionReference) -> URL {
+        ssoCacheURL.appendingPathComponent(Self.ssoCacheFilename(session: session.name.isEmpty ? nil : session.name, startURL: session.startURL))
+    }
+
+    // The token cache file that belongs to this profile's SSO session.
+    func ssoSessionCacheFile(for profile: AWSProfileDescriptor) -> URL? {
+        sessionReference(for: profile).map { ssoSessionCacheFile(for: $0) }
     }
 
     // Presence and freshness flags only. Token values are decoded into
     // booleans and the raw bytes are wiped before this returns.
     func ssoSessionCacheStatus(for profile: AWSProfileDescriptor, now: Date = Date()) -> AWSSSOSessionCacheStatus {
+        sessionReference(for: profile).map { ssoSessionCacheStatus(for: $0, now: now) } ?? AWSSSOSessionCacheStatus()
+    }
+    func ssoSessionCacheStatus(for session: AWSSSOSessionReference, now: Date = Date()) -> AWSSSOSessionCacheStatus {
         var status = AWSSSOSessionCacheStatus()
-        guard let file = ssoSessionCacheFile(for: profile) else { return status }
+        let file = ssoSessionCacheFile(for: session)
         do {
             guard var bytes = try read(file, missing: true, maximumBytes: 65_536) else { return status }
             defer { bytes.resetBytes(in: 0..<bytes.count) }
@@ -238,7 +329,7 @@ final class AWSProfileConfiguration {
                 status.modifiedAt = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000
             }
             let metadata = try JSONDecoder().decode(SSOCacheMetadata.self, from: bytes)
-            guard metadata.startURL == profile.ssoStartURL, metadata.region == profile.ssoRegion else { return status }
+            guard metadata.startURL == session.startURL, metadata.region == session.region else { return status }
             status.readable = true
             status.hasRefreshToken = metadata.hasRefreshToken
             if metadata.hasAccessToken, let expiry = Self.ssoDate(metadata.expiresAt), expiry.timeIntervalSince1970.isFinite {
@@ -251,11 +342,15 @@ final class AWSProfileConfiguration {
     // Copies exactly this session's token cache into a private directory for
     // a sandboxed AWS CLI run. Returns false when the session has no cache.
     func copySSOSessionCache(for profile: AWSProfileDescriptor, into directory: URL) throws -> Bool {
-        guard let file = ssoSessionCacheFile(for: profile) else { throw PeerFailure("Choose an AWS SSO profile.") }
+        guard let session = sessionReference(for: profile) else { throw PeerFailure("Choose an AWS SSO profile.") }
+        return try copySSOSessionCache(for: session, into: directory)
+    }
+    func copySSOSessionCache(for session: AWSSSOSessionReference, into directory: URL) throws -> Bool {
+        let file = ssoSessionCacheFile(for: session)
         guard var bytes = try read(file, missing: true, maximumBytes: 65_536) else { return false }
         defer { bytes.resetBytes(in: 0..<bytes.count) }
         let metadata = try JSONDecoder().decode(SSOCacheMetadata.self, from: bytes)
-        guard metadata.startURL == profile.ssoStartURL, metadata.region == profile.ssoRegion else {
+        guard metadata.startURL == session.startURL, metadata.region == session.region else {
             throw PeerFailure("The AWS session cache belongs to another portal.")
         }
         try self.directory(directory, create: false, privateMode: true)
@@ -266,7 +361,11 @@ final class AWSProfileConfiguration {
     // Removes only this session's token cache. Other sessions' caches and
     // issued role credentials are never touched.
     func removeSSOSessionCache(for profile: AWSProfileDescriptor) throws {
-        guard let file = ssoSessionCacheFile(for: profile) else { throw PeerFailure("Choose an AWS SSO profile.") }
+        guard let session = sessionReference(for: profile) else { throw PeerFailure("Choose an AWS SSO profile.") }
+        try removeSSOSessionCache(for: session)
+    }
+    func removeSSOSessionCache(for session: AWSSSOSessionReference) throws {
+        let file = ssoSessionCacheFile(for: session)
         guard FileManager.default.fileExists(atPath: file.deletingLastPathComponent().path) else { return }
         let dir = try directoryFD(file.deletingLastPathComponent()); defer { Darwin.close(dir) }
         var st = stat()
@@ -276,6 +375,121 @@ final class AWSProfileConfiguration {
         }
         guard (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == getuid() else { throw PeerFailure("The AWS session cache is not a regular file.") }
         guard unlinkat(dir, file.lastPathComponent, 0) == 0 || errno == ENOENT else { throw PeerFailure("The AWS session cache could not be removed.") }
+    }
+
+    // AWS CLI names a session's cache by its sso-session name, so renaming
+    // the session would otherwise sign it out. The file is moved only when
+    // the portal is unchanged and nothing already uses the new name.
+    func moveSSOSessionCache(from old: AWSSSOSessionReference, to new: AWSSSOSessionReference) {
+        guard old.startURL == new.startURL, old.region == new.region, old.name != new.name, !new.name.isEmpty else { return }
+        let source = ssoSessionCacheFile(for: old), destination = ssoSessionCacheFile(for: new)
+        guard ssoSessionCacheStatus(for: old).readable, let dir = try? directoryFD(source.deletingLastPathComponent()) else { return }
+        defer { Darwin.close(dir) }
+        var st = stat()
+        guard fstatat(dir, destination.lastPathComponent, &st, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else { return }
+        _ = renameat(dir, source.lastPathComponent, dir, destination.lastPathComponent)
+    }
+
+    // AWS CLI v2 names a console-login cache by the SHA-256 of login_session.
+    func loginCacheFile(for profile: AWSProfileDescriptor) -> URL? {
+        guard profile.kind == "login", !profile.loginSession.isEmpty else { return nil }
+        return loginCacheURL.appendingPathComponent(AWSProfileDescriptor.hash(Data(profile.loginSession.utf8)) + ".json")
+    }
+
+    // Presence and refresh ability only. No credential or token value is
+    // kept, and the raw bytes are wiped before this returns.
+    func loginCacheStatus(for profile: AWSProfileDescriptor, now: Date = Date()) -> AWSLoginCacheStatus {
+        var status = AWSLoginCacheStatus()
+        guard let file = loginCacheFile(for: profile) else { return status }
+        do {
+            guard var bytes = try read(file, missing: true, maximumBytes: 65_536) else { return status }
+            defer { bytes.resetBytes(in: 0..<bytes.count) }
+            status.present = true
+            var st = stat()
+            if lstat(file.path, &st) == 0 {
+                status.modifiedAt = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000
+            }
+            let metadata = try JSONDecoder().decode(LoginCacheMetadata.self, from: bytes)
+            guard metadata.accountID.isEmpty || metadata.accountID == profile.accountID else { return status }
+            status.readable = true
+            status.refreshable = metadata.refreshable
+            if let expiry = Self.ssoDate(metadata.expiresAt), expiry.timeIntervalSince1970.isFinite { status.credentialsCurrent = expiry > now }
+        } catch { /* An unreadable or unsafe cache reports only its presence. */ }
+        return status
+    }
+
+    // The IAM Identity Center portal for a region. Derived only from a
+    // validated region. A disposable test can point it at a loopback server
+    // through a fixture file; no caller or configuration value can.
+    func portalEndpoint(region: String) -> URL? {
+        if SharedAccountCodeIdentity.fixture {
+            let file = root.deletingLastPathComponent().appendingPathComponent("aws-fixture/portal-endpoint")
+            guard let text = try? String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+                  let url = URLComponents(string: text), url.scheme == "http", url.host == "127.0.0.1", url.port != nil,
+                  url.path.isEmpty, url.query == nil else { return nil }
+            return url.url
+        }
+        guard AWSSSOSessionReference.validRegion(region) else { return nil }
+        return URL(string: "https://portal.sso." + region + (region.hasPrefix("cn-") ? ".amazonaws.com.cn" : ".amazonaws.com"))
+    }
+
+    enum PortalOperation { case accounts, roles(accountID: String) }
+
+    // Builds one ListAccounts or ListAccountRoles request. The cached access
+    // token goes only into this request's bearer header. Returns nil when no
+    // current token is cached for the session.
+    func portalRequest(_ operation: PortalOperation, session: AWSSSOSessionReference, nextToken: String?, timeout: Double, now: Date = Date()) -> URLRequest? {
+        guard session.valid, let endpoint = portalEndpoint(region: session.region), var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
+        var query = [URLQueryItem(name: "max_result", value: "100")]
+        switch operation {
+        case .accounts: components.path = "/assignment/accounts"
+        case .roles(let accountID):
+            guard accountID.count == 12, accountID.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+            components.path = "/assignment/roles"; query.append(URLQueryItem(name: "account_id", value: accountID))
+        }
+        if let nextToken {
+            guard !nextToken.isEmpty, nextToken.utf8.count <= 4096 else { return nil }
+            query.append(URLQueryItem(name: "next_token", value: nextToken))
+        }
+        components.queryItems = query
+        // URLComponents leaves "+" unescaped, which a query parser reads as a space.
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let url = components.url else { return nil }
+        do {
+            guard var bytes = try read(ssoSessionCacheFile(for: session), missing: true, maximumBytes: 65_536) else { return nil }
+            defer { bytes.resetBytes(in: 0..<bytes.count) }
+            let cached = try JSONDecoder().decode(SSOCacheToken.self, from: bytes)
+            guard cached.startUrl == session.startURL, cached.region == session.region, !cached.accessToken.isEmpty, cached.accessToken.utf8.count <= 8192,
+                  !cached.accessToken.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+                  let expiry = Self.ssoDate(cached.expiresAt), expiry.timeIntervalSince1970 > now.timeIntervalSince1970 + 30 else { return nil }
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeout)
+            request.httpMethod = "GET"
+            request.httpShouldHandleCookies = false
+            request.setValue(cached.accessToken, forHTTPHeaderField: "x-amz-sso_bearer_token")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            return request
+        } catch { return nil }
+    }
+
+    private struct SSOCacheToken: Decodable {
+        var startUrl: String
+        var region: String
+        var expiresAt: String
+        var accessToken: String
+    }
+    private struct LoginCacheMetadata: Decodable {
+        var accountID: String
+        var expiresAt: String
+        var refreshable: Bool
+        enum CodingKeys: String, CodingKey { case accessToken, refreshToken, clientId, dpopKey }
+        enum AccessKeys: String, CodingKey { case accountId, expiresAt }
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            let access = try fields.nestedContainer(keyedBy: AccessKeys.self, forKey: .accessToken)
+            accountID = try access.decodeIfPresent(String.self, forKey: .accountId) ?? ""
+            expiresAt = try access.decode(String.self, forKey: .expiresAt)
+            refreshable = try [CodingKeys.refreshToken, .clientId, .dpopKey].allSatisfy { !(try fields.decodeIfPresent(String.self, forKey: $0) ?? "").isEmpty }
+        }
     }
 
     private struct SSOCacheMetadata: Decodable {
@@ -395,6 +609,396 @@ final class AWSProfileConfiguration {
         }
     }
 
+    // MARK: Profile and sign-in management
+    //
+    // Every edit below runs under the configuration lock, keeps a private
+    // backup of the previous file, changes only the named sections, and is
+    // installed atomically. Comments, unknown keys, ordering and unrelated
+    // sections are preserved byte for byte.
+
+    // Whether the app may edit ~/.aws/config, and a sentence explaining why
+    // not. A missing file or directory is fine: it is created on first use.
+    func editability() -> (writable: Bool, issue: String) {
+        let parent = configURL.deletingLastPathComponent()
+        var st = stat()
+        if lstat(configURL.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK {
+            return (false, "The AWS configuration file is a symbolic link, so TerminalDB will not change it. Edit the file it points to instead.")
+        }
+        do {
+            _ = try INI(data: read(configURL, missing: true) ?? Data())
+            _ = try installations()
+            if FileManager.default.fileExists(atPath: parent.path) {
+                try directory(parent, create: false)
+                guard access(parent.path, W_OK) == 0 else {
+                    return (false, "The AWS configuration folder is read-only, so TerminalDB cannot save changes to it.")
+                }
+                let lock = parent.appendingPathComponent(".terminaldb-aws-config.lock")
+                if lstat(lock.path, &st) == 0 {
+                    guard (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == getuid(), st.st_nlink == 1 else {
+                        return (false, "The AWS configuration lock file is unsafe, so TerminalDB will not change the configuration.")
+                    }
+                }
+            } else if lstat(parent.path, &st) == 0 {
+                // A dangling link or other non-directory where ~/.aws belongs.
+                return (false, "The AWS configuration folder is not a regular folder, so TerminalDB will not change it.")
+            }
+            return (true, "")
+        } catch {
+            return (false, (error as? PeerFailure)?.message ?? "The AWS configuration could not be read safely.")
+        }
+    }
+
+    // A private configuration holding only one sso-session, for signing in
+    // before any profile uses it. Nothing else from the user's file enters it.
+    @discardableResult func prepareSessionBackingConfig(_ session: AWSSSOSessionReference) throws -> URL {
+        guard session.valid, !session.name.isEmpty else { throw PeerFailure("The AWS sign-in description is invalid.") }
+        try directory(root, create: true, privateMode: true)
+        let lines = ["[sso-session \(session.name)]", "sso_start_url = \(session.startURL)", "sso_region = \(session.region)", "sso_registration_scopes = sso:account:access"]
+        let identity = (try? JSONSerialization.data(withJSONObject: [session.startURL, session.region, session.name])) ?? Data()
+        let file = root.appendingPathComponent("session-" + AWSProfileDescriptor.hash(identity) + ".config")
+        try atomicWrite(Data((lines.joined(separator: "\n") + "\n").utf8), to: file, mode: 0o600)
+        return file
+    }
+
+    // `aws login` writes login_session into the profile it signs in. A new
+    // console-login profile signs in against this private file first, so the
+    // user's configuration changes only after the sign-in succeeded.
+    func preparePendingLoginConfig(name: String, region: String) throws -> URL {
+        guard AWSProfileDescriptor.validName(name), AWSSSOSessionReference.validRegion(region) else { throw PeerFailure("Enter a valid profile name and AWS Region.") }
+        try directory(root, create: true, privateMode: true)
+        let file = root.appendingPathComponent("pending-login-" + UUID().uuidString + ".config")
+        try atomicWrite(Data(((name == "default" ? "[default]" : "[profile \(name)]") + "\nregion = \(region)\n").utf8), to: file, mode: 0o600)
+        return file
+    }
+    func removePendingLoginConfig(_ file: URL) {
+        guard file.deletingLastPathComponent().path == root.path, file.lastPathComponent.hasPrefix("pending-login-") else { return }
+        try? FileManager.default.removeItem(at: file)
+    }
+    // Reads back what `aws login` recorded and adds the profile to the user's
+    // configuration. Only the validated session ARN and region are copied.
+    func completePendingLogin(_ file: URL, name: String, region: String) throws -> AWSProfileDescriptor {
+        guard file.deletingLastPathComponent().path == root.path, file.lastPathComponent.hasPrefix("pending-login-"),
+              let bytes = try read(file, missing: false, maximumBytes: 65_536) else { throw PeerFailure("The AWS sign-in result is unavailable.") }
+        let pending = try INI(data: bytes)
+        guard let section = pending.profile(name), let session = section.fields["login_session"],
+              !Self.unsafeAuthentication.contains(where: { section.fields[$0] != nil }),
+              let descriptor = try descriptor(name: name, fields: ["login_session": session, "region": section.fields["region"] ?? region], document: pending) else {
+            throw PeerFailure("AWS did not report a signed-in identity for this profile. Try signing in again.")
+        }
+        try mutate { editor in
+            guard editor.document.profile(name) == nil, try !self.installations().contains(where: { $0.targetName == name }) else {
+                throw PeerFailure("A profile named \(name) already exists. Choose another name.")
+            }
+            var settings = [("login_session", descriptor.loginSession)]
+            if !descriptor.region.isEmpty { settings.append(("region", descriptor.region)) }
+            try editor.append(header: Editor.header(profile: name), settings: settings)
+        }
+        return descriptor
+    }
+
+    // Sign-in files left behind if the app quit during a console sign-in.
+    func removeStalePendingLogins() {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] where name.hasPrefix("pending-login-") && name.hasSuffix(".config") {
+            try? FileManager.default.removeItem(at: root.appendingPathComponent(name))
+        }
+    }
+
+    // Managed mappings that replaced a profile of this sign-in. Restoring one
+    // brings back a section that uses the sign-in again.
+    func managedProfiles(using session: AWSSSOSessionReference) throws -> [AWSProfileInstallation] {
+        try installations().filter { installation in
+            guard let original = installation.originalProfile, let fields = try? INI(data: Data(original.utf8)).profile(installation.targetName)?.fields else { return false }
+            return session.name.isEmpty
+                ? fields["sso_session"] == nil && fields["sso_start_url"] == session.startURL && fields["sso_region"] == session.region
+                : fields["sso_session"] == session.name
+        }
+    }
+
+    func createSSOSession(_ session: AWSSSOSessionReference) throws {
+        guard session.valid, !session.name.isEmpty else { throw PeerFailure("Enter a name, an https start URL and an AWS Region for this sign-in.") }
+        try mutate { editor in
+            guard editor.document.section("sso-session " + session.name) == nil else {
+                throw PeerFailure("A sign-in named \(session.name) already exists. Choose another name.")
+            }
+            try editor.append(header: "sso-session " + session.name,
+                              settings: [("sso_start_url", session.startURL), ("sso_region", session.region), ("sso_registration_scopes", "sso:account:access")])
+        }
+    }
+
+    // Renames or repoints a named sso-session. Profiles that use it follow a
+    // rename. Returns the names of the profiles that use the session.
+    @discardableResult func updateSSOSession(named old: String, to session: AWSSSOSessionReference) throws -> [String] {
+        guard AWSProfileDescriptor.validName(old), session.valid, !session.name.isEmpty else { throw PeerFailure("Enter a name, an https start URL and an AWS Region for this sign-in.") }
+        return try mutate { editor in
+            guard let current = editor.document.section("sso-session " + old), !Self.unsafeAuthentication.contains(where: { current.fields[$0] != nil }) else {
+                throw PeerFailure("This sign-in is no longer in your AWS configuration.")
+            }
+            let users = editor.document.sections.filter { $0.profileName != nil && $0.fields["sso_session"] == old }.compactMap(\.profileName)
+            if session.name != old {
+                guard editor.document.section("sso-session " + session.name) == nil else {
+                    throw PeerFailure("A sign-in named \(session.name) already exists. Choose another name.")
+                }
+                try editor.rename(section: "sso-session " + old, to: "sso-session " + session.name)
+                for name in users { try editor.set("sso_session", session.name, in: Editor.header(profile: name)) }
+            }
+            if current.fields["sso_start_url"] != session.startURL { try editor.set("sso_start_url", session.startURL, in: "sso-session " + session.name) }
+            if current.fields["sso_region"] != session.region { try editor.set("sso_region", session.region, in: "sso-session " + session.name) }
+            return users
+        }
+    }
+
+    // Gives a legacy start URL sign-in a named sso-session. Its profiles keep
+    // their account and role and switch to the session. Returns their names.
+    @discardableResult func convertLegacySSO(startURL: String, region: String, to session: AWSSSOSessionReference) throws -> [String] {
+        guard session.valid, !session.name.isEmpty else { throw PeerFailure("Enter a name, an https start URL and an AWS Region for this sign-in.") }
+        return try mutate { editor in
+            guard editor.document.section("sso-session " + session.name) == nil else {
+                throw PeerFailure("A sign-in named \(session.name) already exists. Choose another name.")
+            }
+            let managed = Set(try self.installations().map(\.targetName))
+            let users = try editor.document.sections.filter { section in
+                guard let name = section.profileName, !managed.contains(name), section.fields["sso_session"] == nil,
+                      section.fields["sso_start_url"] == startURL, section.fields["sso_region"] == region else { return false }
+                return try self.descriptor(name: name, fields: section.fields, document: editor.document) != nil
+            }.compactMap(\.profileName)
+            guard !users.isEmpty else { throw PeerFailure("This sign-in is no longer in your AWS configuration.") }
+            for name in users {
+                let header = Editor.header(profile: name)
+                try editor.set("sso_start_url", nil, in: header)
+                try editor.set("sso_region", nil, in: header)
+                try editor.set("sso_session", session.name, in: header)
+            }
+            try editor.append(header: "sso-session " + session.name,
+                              settings: [("sso_start_url", session.startURL), ("sso_region", session.region), ("sso_registration_scopes", "sso:account:access")])
+            return users
+        }
+    }
+
+    // Removes profile sections and, optionally, one sso-session in a single
+    // write. A managed mapping must be restored before its name is removed.
+    func remove(profiles names: [String], ssoSession: String? = nil) throws {
+        try mutate { editor in
+            let managed = Set(try self.installations().map(\.targetName))
+            for name in names {
+                guard AWSProfileDescriptor.validName(name), !managed.contains(name) else {
+                    throw PeerFailure("The profile \(name) uses shared access managed by TerminalDB. Remove it from this Mac first.")
+                }
+                guard editor.document.profile(name) != nil else { continue }
+                try editor.remove(section: Editor.header(profile: name))
+            }
+            if let ssoSession {
+                guard AWSProfileDescriptor.validName(ssoSession) else { throw PeerFailure("Choose an AWS sign-in.") }
+                if let user = editor.document.sections.first(where: { $0.profileName != nil && $0.fields["sso_session"] == ssoSession })?.profileName {
+                    throw PeerFailure("The profile \(user) still uses this sign-in. Delete its profiles too, or remove them first.")
+                }
+                if editor.document.section("sso-session " + ssoSession) != nil { try editor.remove(section: "sso-session " + ssoSession) }
+            }
+        }
+    }
+
+    // Appends profiles that use one sign-in. A legacy sign-in (empty name)
+    // gets the legacy start URL keys instead of sso_session.
+    @discardableResult func addSSOProfiles(_ profiles: [AWSNewSSOProfile], session: AWSSSOSessionReference) throws -> [AWSProfileDescriptor] {
+        guard session.valid, !profiles.isEmpty, profiles.count <= Self.maximumProfiles else { throw PeerFailure("Choose at least one account and role to add.") }
+        guard Set(profiles.map(\.name)).count == profiles.count else { throw PeerFailure("Each new profile needs its own name.") }
+        for profile in profiles {
+            guard AWSProfileDescriptor.validName(profile.name) else { throw PeerFailure("\(profile.name.isEmpty ? "A profile name" : profile.name) is not a valid profile name.") }
+            guard profile.accountID.count == 12, profile.accountID.utf8.allSatisfy({ (48...57).contains($0) }) else { throw PeerFailure("Enter the 12 digit AWS account ID for \(profile.name).") }
+            guard Self.validRoleName(profile.roleName) else { throw PeerFailure("Enter a valid role name for \(profile.name).") }
+            guard profile.region.isEmpty || AWSSSOSessionReference.validRegion(profile.region) else { throw PeerFailure("Enter a valid AWS Region for \(profile.name), such as us-east-1.") }
+        }
+        return try mutate { editor in
+            if !session.name.isEmpty {
+                guard Self.ssoSessions(in: editor.document).contains(session) else { throw PeerFailure("This sign-in is no longer in your AWS configuration.") }
+            }
+            let managed = Set(try self.installations().map(\.targetName))
+            for profile in profiles {
+                guard editor.document.profile(profile.name) == nil, !managed.contains(profile.name) else {
+                    throw PeerFailure("A profile named \(profile.name) already exists. Choose another name.")
+                }
+                var settings: [(String, String)] = session.name.isEmpty
+                    ? [("sso_start_url", session.startURL), ("sso_region", session.region)] : [("sso_session", session.name)]
+                settings += [("sso_account_id", profile.accountID), ("sso_role_name", profile.roleName)]
+                if !profile.region.isEmpty { settings.append(("region", profile.region)) }
+                try editor.append(header: Editor.header(profile: profile.name), settings: settings)
+            }
+            return try profiles.map { profile in
+                guard let section = editor.document.profile(profile.name),
+                      let descriptor = try self.descriptor(name: profile.name, fields: section.fields, document: editor.document) else {
+                    throw PeerFailure("The profile \(profile.name) could not be added to this sign-in.")
+                }
+                return descriptor
+            }
+        }
+    }
+
+    // Edits one profile section in place. A nil argument leaves that setting
+    // alone; an empty region removes the key. Unknown keys are kept, and a
+    // rename also updates source_profile references in other sections.
+    @discardableResult func updateProfile(name: String, expectedID: String, newName: String? = nil, region: String? = nil,
+                                          accountID: String? = nil, roleName: String? = nil) throws -> AWSProfileDescriptor {
+        guard AWSProfileDescriptor.validName(name) else { throw PeerFailure("Choose an AWS profile first.") }
+        if let newName { guard AWSProfileDescriptor.validName(newName) else { throw PeerFailure("\(newName.isEmpty ? "That" : newName) is not a valid profile name.") } }
+        if let region { guard region.isEmpty || AWSSSOSessionReference.validRegion(region) else { throw PeerFailure("Enter a valid AWS Region, such as us-east-1.") } }
+        if let accountID { guard accountID.count == 12, accountID.utf8.allSatisfy({ (48...57).contains($0) }) else { throw PeerFailure("Enter the 12 digit AWS account ID.") } }
+        if let roleName { guard Self.validRoleName(roleName) else { throw PeerFailure("Enter a valid role name.") } }
+        return try mutate { editor in
+            let managed = Set(try self.installations().map(\.targetName))
+            guard !managed.contains(name) else { throw PeerFailure("This profile uses shared access managed by TerminalDB. Remove it from this Mac before editing it.") }
+            guard let section = editor.document.profile(name),
+                  let current = try self.descriptor(name: name, fields: section.fields, document: editor.document), current.id == expectedID else {
+                throw PeerFailure("This profile changed in your AWS configuration. Review it and try again.")
+            }
+            var header = Editor.header(profile: name)
+            if accountID != nil || roleName != nil {
+                guard current.kind == "sso" else { throw PeerFailure("A console sign-in profile takes its account from the sign-in. Only its name and Region can be edited.") }
+            }
+            if let region, region != current.region { try editor.set("region", region.isEmpty ? nil : region, in: header) }
+            if let accountID, accountID != current.accountID { try editor.set("sso_account_id", accountID, in: header) }
+            if let roleName, roleName != current.roleName { try editor.set("sso_role_name", roleName, in: header) }
+            if let newName, newName != name {
+                guard editor.document.profile(newName) == nil, !managed.contains(newName) else {
+                    throw PeerFailure("A profile named \(newName) already exists. Choose another name.")
+                }
+                try editor.rename(section: header, to: Editor.header(profile: newName))
+                header = Editor.header(profile: newName)
+                for other in editor.document.sections where other.name != header && other.fields["source_profile"] == name {
+                    try editor.set("source_profile", newName, in: other.name)
+                }
+            }
+            let finalName = newName ?? name
+            guard let updated = editor.document.profile(finalName),
+                  let descriptor = try self.descriptor(name: finalName, fields: updated.fields, document: editor.document) else {
+                throw PeerFailure("Those changes would not leave a usable AWS profile. Nothing was changed.")
+            }
+            return descriptor
+        }
+    }
+
+    private static func validRoleName(_ value: String) -> Bool {
+        value.range(of: #"^[A-Za-z0-9+=,.@_-]{1,128}$"#, options: .regularExpression) != nil
+    }
+
+    @discardableResult private func mutate<T>(_ edit: (inout Editor) throws -> T) throws -> T {
+        try locked {
+            let existing = try self.read(self.configURL, missing: true)
+            let bytes = existing ?? Data()
+            var editor = Editor(document: try INI(data: bytes))
+            let result = try edit(&editor)
+            let updated = Data(editor.document.lines.joined().utf8)
+            guard updated != bytes else { return result }
+            // The result must still be a configuration this app can read.
+            guard try self.discover(in: editor.document).count <= Self.maximumProfiles else { throw PeerFailure("Too many AWS profiles are configured.") }
+            if existing != nil { try self.backupBeforeEdit(bytes) }
+            guard try self.read(self.configURL, missing: true) == existing else { throw PeerFailure("The AWS configuration changed while saving. Try again; your edits were kept.") }
+            try self.atomicWrite(updated, to: self.configURL, mode: existing == nil ? 0o600 : self.fileMode(self.configURL))
+            return result
+        }
+    }
+
+    // Keeps the previous file privately, and only the most recent edits'
+    // worth. Backups that belong to managed mappings are never pruned.
+    private func backupBeforeEdit(_ bytes: Data) throws {
+        let backups = root.appendingPathComponent("backups")
+        try directory(root, create: true, privateMode: true)
+        try directory(backups, create: true, privateMode: true)
+        let stamp = String(format: "%013.0f", Date().timeIntervalSince1970 * 1000)
+        try atomicWrite(bytes, to: backups.appendingPathComponent("edit-" + stamp + "-" + UUID().uuidString + ".config"), mode: 0o600)
+        let edits = ((try? FileManager.default.contentsOfDirectory(atPath: backups.path)) ?? []).filter { $0.hasPrefix("edit-") && $0.hasSuffix(".config") }.sorted()
+        for name in edits.dropLast(20) { try? FileManager.default.removeItem(at: backups.appendingPathComponent(name)) }
+    }
+
+    // Line edits over a parsed document. Each edit reparses, so a change that
+    // would leave an invalid configuration fails before anything is written.
+    private struct Editor {
+        var document: INI
+
+        static func header(profile name: String) -> String { name == "default" ? "default" : "profile " + name }
+        private static func blank(_ line: String) -> Bool { INI.content(line).trimmingCharacters(in: .whitespaces).isEmpty }
+        private static func comment(_ line: String) -> Bool {
+            let text = INI.content(line).trimmingCharacters(in: .whitespaces)
+            return text.hasPrefix("#") || text.hasPrefix(";")
+        }
+        // Compared as bytes: a string comparison treats CRLF as one character
+        // that does not end with a line feed.
+        private static func terminated(_ line: String) -> Bool { line.utf8.last == 10 }
+        private static func indented(_ line: String) -> Bool { line.first == " " || line.first == "\t" }
+        private mutating func apply(_ lines: [String]) throws { document = try INI(data: Data(lines.joined().utf8)) }
+        private func required(_ name: String) throws -> INI.Section {
+            guard let section = document.section(name) else { throw PeerFailure("That part of the AWS configuration is no longer there.") }
+            return section
+        }
+
+        mutating func append(header: String, settings: [(String, String)]) throws {
+            guard !header.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || "[]".unicodeScalars.contains($0) }),
+                  settings.allSatisfy({ !$0.1.isEmpty && !$0.1.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) }) else {
+                throw PeerFailure("The AWS configuration change contains an invalid value.")
+            }
+            var lines = document.lines
+            let newline = document.newline
+            if let last = lines.last, !Self.terminated(last) { lines[lines.count - 1] = last + newline }
+            if let last = lines.last, !Self.blank(last) { lines.append(newline) }
+            lines.append("[" + header + "]" + newline)
+            for (key, value) in settings { lines.append(key + " = " + value + newline) }
+            try apply(lines)
+        }
+
+        // Removes the header, its settings and the comments among them. Text
+        // after the last setting is kept, since it may introduce the next section.
+        mutating func remove(section name: String) throws {
+            let section = try required(name)
+            var lines = document.lines
+            var end = section.range.lowerBound + 1
+            for index in end..<section.range.upperBound where !Self.blank(lines[index]) && !Self.comment(lines[index]) { end = index + 1 }
+            var after = end
+            while after < section.range.upperBound, Self.blank(lines[after]) { after += 1 }
+            let last = after == lines.count
+            lines.removeSubrange(section.range.lowerBound..<after)
+            // Drop the separator line an appended section was given.
+            if last, lines.count >= 2, Self.blank(lines[lines.count - 1]), !Self.blank(lines[lines.count - 2]) { lines.removeLast() }
+            try apply(lines)
+        }
+
+        // Sets, adds or (with nil) removes one top-level setting of a section.
+        mutating func set(_ key: String, _ value: String?, in name: String) throws {
+            if let value {
+                guard !value.isEmpty, !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+                    throw PeerFailure("The AWS configuration change contains an invalid value.")
+                }
+            }
+            let section = try required(name)
+            var lines = document.lines
+            let body = (section.range.lowerBound + 1)..<section.range.upperBound
+            if let index = body.first(where: { !Self.indented(lines[$0]) && INI.keyValue(lines[$0])?.0 == key }) {
+                // An indented continuation belongs to the value being replaced.
+                var end = index + 1
+                while end < body.upperBound, Self.indented(lines[end]), !Self.blank(lines[end]) { end += 1 }
+                let terminator = Self.terminated(lines[end - 1]) ? document.newline : ""
+                lines.replaceSubrange(index..<end, with: value.map { [key + " = " + $0 + terminator] } ?? [])
+            } else if let value {
+                var at = body.lowerBound
+                for index in body where !Self.blank(lines[index]) && !Self.comment(lines[index]) { at = index + 1 }
+                if !Self.terminated(lines[at - 1]) { lines[at - 1] += document.newline }
+                lines.insert(key + " = " + value + document.newline, at: at)
+            } else { return }
+            try apply(lines)
+        }
+
+        mutating func rename(section name: String, to newName: String) throws {
+            guard !newName.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || "[]".unicodeScalars.contains($0) }) else {
+                throw PeerFailure("The AWS configuration change contains an invalid value.")
+            }
+            let section = try required(name)
+            var lines = document.lines
+            let line = lines[section.range.lowerBound]
+            guard let open = line.firstIndex(of: "["), let close = line.firstIndex(of: "]"), open < close else {
+                throw PeerFailure("The AWS configuration contains an invalid section.")
+            }
+            lines[section.range.lowerBound] = String(line[...open]) + newName + String(line[close...])
+            try apply(lines)
+        }
+    }
+
     private func descriptor(name: String, fields: [String: String], document: INI) throws -> AWSProfileDescriptor? {
         guard !Self.unsafeAuthentication.contains(where: { fields[$0] != nil }) else { return nil }
         let profile: AWSProfileDescriptor
@@ -478,6 +1082,7 @@ final class AWSProfileConfiguration {
             return (key, line[line.index(after: split)...].trimmingCharacters(in: .whitespaces))
         }
         func profile(_ name: String) -> Section? { sections.first { $0.profileName == name } }
+        func section(_ name: String) -> Section? { sections.first { $0.name == name } }
         func replacing(_ section: Section?, with value: String, removingAppendedSeparator: String? = nil) -> Data {
             if let section {
                 var before = lines[..<section.range.lowerBound].joined()
