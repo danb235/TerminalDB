@@ -7009,7 +7009,7 @@ static BOOL TerminalDBReapShell(pid_t pid) {
         TerminalDBCommandBarHeight(NO, YES, 44, NO) != 0 ||
         TerminalDBCommandBarHeight(YES, NO, 44, NO) != 0 ||
         TerminalDBCommandBarHeight(YES, YES, 80, YES) != 80 ||
-        ![TerminalLedgerBar runInterfaceSelfTests] || ![TDBAWSAccessPanel runInterfaceSelfTests] || ![TDBSharedAccountPanel runInterfaceSelfTests]) {
+        ![TerminalLedgerBar runInterfaceSelfTests] || ![TDBAWSAccessPanel runInterfaceSelfTests] || ![TDBSharedAccountPanel runInterfaceSelfTests] || ![TDBAWSProfileEditorTests runSelfTests]) {
         fprintf(stderr, "FAIL collapsible command bar geometry\n");
         failures++;
     }
