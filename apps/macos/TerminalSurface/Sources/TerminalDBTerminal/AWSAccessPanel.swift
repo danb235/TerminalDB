@@ -133,7 +133,10 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
     private var confirmRemoveForTesting: ((String, Bool) -> Void)?
     private var alertForTesting: ((String, String) -> Void)?
     private var clockForTesting: Date?
-    private var now: Date { clockForTesting ?? Date() }
+    // Every panel a self-test builds reads one fixed clock, so wording that
+    // counts minutes cannot change while the test runs.
+    private static var sharedClockForTesting: Date?
+    private var now: Date { clockForTesting ?? Self.sharedClockForTesting ?? Date() }
 
     @objc public static func present() {
         if let current { current.panel.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
@@ -216,6 +219,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             let disclosures = AWSSignInDisclosureStore.memory()
             let view = TDBAWSAccessPanel(); view.hostConnectionForTesting = true; defer { view.panel.close() }
             view.clockForTesting = clock; view.disclosureStore = disclosures
+            Self.sharedClockForTesting = clock; defer { Self.sharedClockForTesting = nil }
             view.catalog = signedCatalog(sso("signedOut")); view.peerState = ["awsPeers": ["fixture-peer"]]
             view.panel.contentView?.layoutSubtreeIfNeeded(); view.render()
             func descendant(_ root: NSView, _ identifier: String) -> NSView? {
@@ -564,7 +568,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             primary("offline")?.performClick(nil)
             try check(syncRequests == 1, "sync routing")
             try perform(try menu("offline"), "Sign In on This Mac…")
-            try check(requested.last?.0 == "aws.signIn.start" && requested.last?.1["profileId"] as? String == offline.id, "a receiver without usable access can still sign in on this Mac")
+            try check(requested.last?.0 == "aws.signIn.start" && requested.last?.1["profileId"] as? String == offline.id && requested.last?.1["enroll"] as? Bool == false, "a receiver without usable access can still sign in on this Mac")
             try check(primary("conflict")?.title == "Review…", "conflict review action")
             primary("conflict")?.performClick(nil)
             try check(alerts.last == "conflict needs review", "review explains the conflict")
@@ -625,7 +629,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             try check(headers().isEmpty && profileRows().count == 9 && view.list.arrangedSubviews.allSatisfy { $0.identifier?.rawValue != "aws-group-heading" }, "without sign-ins the list is flat")
             try check(primary("production")?.title == "Sign In" && primary("engineering") == nil, "fallback rows keep direct sign-in and no Share button")
             primary("production")?.performClick(nil)
-            try check(requested.last?.0 == "aws.signIn.start" && requested.last?.1["profileId"] as? String == production.id, "fallback sign-in routing")
+            try check(requested.last?.0 == "aws.signIn.start" && requested.last?.1["profileId"] as? String == production.id && requested.last?.1["enroll"] as? Bool == false, "fallback sign-in routing never starts sharing")
             try check(try statusText("production") == "Ready · Sign in to keep renewal working", "fallback keeps renewal warning")
             try check(view.addButton.isHidden && !everyMenuTitle().contains { ["Edit…", "Delete Profile…", "Add Profiles…"].contains($0) }, "management needs a service that publishes sign-ins")
             try check(try titles(menu("engineering")) == ["Share with Approved Macs"], "fallback rows still share from the menu")
@@ -1486,7 +1490,8 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
     private func performProfileAction(_ action: AWSProfileRowAction, item: AWSProfilePresentation) {
         switch action {
         case .signIn, .signInAgain:
-            if isLocalWorkstation { request("aws.signIn.start", ["profileId": item.id]) }
+            // Signing in never starts sharing. Sharing is its own menu item.
+            if isLocalWorkstation { request("aws.signIn.start", ["profileId": item.id, "enroll": false]) }
             else { requestLocalSignIn(item.id) }
         case .useSharedAccess: install(item)
         case .syncNow: syncNow()
@@ -1638,7 +1643,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         // when that access is not usable.
         if receiver && item.usableExpiration(now: now) == nil {
             if isLocalWorkstation {
-                addMenuItem("Sign In on This Mac…", to: menu, enabled: !signInBusy) { [weak self] in self?.request("aws.signIn.start", ["profileId": id]) }
+                addMenuItem("Sign In on This Mac…", to: menu, enabled: !signInBusy) { [weak self] in self?.request("aws.signIn.start", ["profileId": id, "enroll": false]) }
             } else if localSignInHandler != nil, !recoversNativeSource(item) {
                 addMenuItem("Sign In on This Mac…", to: menu) { [weak self] in self?.requestLocalSignIn(id) }
                 menu.items.last?.isEnabled = !pending && !snapshotStale
@@ -2283,6 +2288,23 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
     // The editor's operations take the same path as the panel's own: the same
     // permission check, one request at a time, and the testing hook.
     private func send(_ operation: String, _ payload: [String: Any], completion: @escaping ([String: Any]) -> Void) {
+        // Cancelling a sign-in and listing accounts change nothing here, so
+        // they are not held back by a status refresh or by another request.
+        // A dropped cancel would leave a sign-in that blocks every edit.
+        if isLocalWorkstation && ["aws.signIn.cancel", "aws.sso.directory"].contains(operation) {
+            guard hostIsConnected, clientMatchesWorkstation else {
+                completion(["error": "Reconnect this Mac’s background service, then try again."]); return
+            }
+            if let requestForTesting { requestForTesting(operation, payload); completion([:]); return }
+            let generation = lifecycle
+            host.request(operation, payload: payload as NSDictionary) { [weak self] result in
+                guard let self, self.lifecycle == generation, self.clientMatchesWorkstation else {
+                    completion(["error": "AWS Access closed before this finished."]); return
+                }
+                completion(result as? [String: Any] ?? [:])
+            }
+            return
+        }
         guard allows(operation) else { completion(["error": "AWS access on " + workstationName + " cannot be changed right now."]); return }
         if let requestForTesting { requestForTesting(operation, payload); completion([:]); return }
         guard !pending else { completion(["error": "Another AWS change is still in progress. Try again in a moment."]); return }
