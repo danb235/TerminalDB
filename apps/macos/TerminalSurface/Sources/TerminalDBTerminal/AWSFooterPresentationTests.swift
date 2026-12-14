@@ -174,7 +174,7 @@ public final class TDBAWSFooterPresentationTests: NSObject {
         let pair = [sso("alpha-sso", left: 5 * 3600), console(left: 2 * 3600 + 60)]
         value = footer(pair)
         try check(title(value) == "AWS · console-admin 2h 1m · alpha-sso 5h", "two signed-in sign-ins both count down, soonest first")
-        try check(value["compactTitle"] as? String == "AWS · console-admin 2h 1m" && value["shortTitle"] as? String == "AWS · 2h 1m", "narrower titles keep the soonest")
+        try check(value["compactTitle"] as? String == "AWS · console-admin 2h 1m · +1" && value["shortTitle"] as? String == "AWS · 2h 1m · +1", "narrower titles keep the soonest and count the other")
         try check(value["spoken"] as? String == "console-admin, 2 hours 1 minute left. alpha-sso, 5 hours left" && near(refresh(value), 60), "every sign-in is spoken")
         try check(detail(value).hasPrefix("console-admin: signed in, 2 h 1 min left, until ") && detail(value).contains(" alpha-sso: signed in, 5 h left, until about ") &&
                   detail(value).contains(TDBAWSFooterPresentation.estimateNote), "the tooltip describes every sign-in")
@@ -182,7 +182,7 @@ public final class TDBAWSFooterPresentationTests: NSObject {
         try check(actions(value).allSatisfy { $0["title"] as? String == "Reauthenticate" && $0["enabled"] as? Bool == true }, "both can reauthenticate")
         value = footer([sso("alpha-sso", left: 5 * 3600), console(state: "signedOut")])
         try check(title(value) == "AWS · console-admin Sign in · alpha-sso 5h" && attention(value), "an ended sign-in leads the other countdown")
-        try check(value["compactTitle"] as? String == "AWS · Sign in to console-admin" && value["shortTitle"] as? String == "AWS · Sign in", "one ended sign-in is named")
+        try check(value["compactTitle"] as? String == "AWS · console-admin Sign in · +1" && value["shortTitle"] as? String == "AWS · Sign in · +1", "one ended sign-in is named and the other counted")
         try check(near(refresh(value), 60) && value["spoken"] as? String == "console-admin, sign-in needed. alpha-sso, 5 hours left", "the countdown beside an ended sign-in keeps ticking")
         // A sign-in left signed out for more than a day no longer displaces a live countdown.
         value = footer([sso("alpha-sso", state: "signedOut", signedIn: false, ended: -25 * 3600), console(left: 3600)])
@@ -190,18 +190,18 @@ public final class TDBAWSFooterPresentationTests: NSObject {
         value = footer([sso("alpha-sso", state: "signedOut", signedIn: false, ended: -23 * 3600), console(left: 3600)])
         try check(attention(value) && title(value).contains("alpha-sso Sign in"), "a sign-in that ended within a day still asks for sign-in")
         value = footer([sso("alpha-sso", state: "signedOut", ended: -60), console(state: "signedOut")])
-        try check(title(value) == "AWS · alpha-sso Sign in · console-admin Sign in" && value["compactTitle"] as? String == "AWS · Sign in" &&
+        try check(title(value) == "AWS · alpha-sso Sign in · console-admin Sign in" && value["compactTitle"] as? String == "AWS · alpha-sso Sign in · +1" &&
                   value["spoken"] as? String == "alpha-sso, sign-in needed. console-admin, sign-in needed" && refresh(value) == 0, "several ended sign-ins")
         value = footer([sso("alpha-sso", left: -30), console(left: 3600)])
-        try check(title(value) == "AWS · alpha-sso may have ended · console-admin 1h" && value["compactTitle"] as? String == "AWS · alpha-sso may have ended" &&
-                  value["shortTitle"] as? String == "AWS · Session may have ended" && attention(value), "a passed estimate outranks a countdown")
+        try check(title(value) == "AWS · alpha-sso may have ended · console-admin 1h" && value["compactTitle"] as? String == "AWS · alpha-sso may have ended · +1" &&
+                  value["shortTitle"] as? String == "AWS · Session may have ended · +1" && attention(value), "a passed estimate outranks a countdown")
         value = footer([sso("alpha-sso", left: -30), console(state: "signedOut")])
-        try check(title(value) == "AWS · console-admin Sign in · alpha-sso may have ended" && value["compactTitle"] as? String == "AWS · Sign in to console-admin", "a known end outranks a passed estimate")
+        try check(title(value) == "AWS · console-admin Sign in · alpha-sso may have ended" && value["compactTitle"] as? String == "AWS · console-admin Sign in · +1", "a known end outranks a passed estimate")
         value = footer([sso("alpha-sso", left: 3600), console(state: "signedOut", signedIn: false)])
         try check(title(value) == "AWS · alpha-sso 1h" && value["compactTitle"] as? String == "AWS · alpha-sso 1h" && value["shortTitle"] as? String == "AWS · 1h" &&
                   value["spoken"] as? String == "alpha-sso, 1 hour left. console-admin, not signed in", "a never used sign-in does not displace the countdown")
         value = footer([sso("alpha-sso"), console(left: 900)])
-        try check(title(value) == "AWS · console-admin 15m · alpha-sso signed in" && value["compactTitle"] as? String == "AWS · console-admin 15m" && attention(value) &&
+        try check(title(value) == "AWS · console-admin 15m · alpha-sso signed in" && value["compactTitle"] as? String == "AWS · console-admin 15m · +1" && attention(value) &&
                   value["spoken"] as? String == "console-admin, 15 minutes left. alpha-sso, signed in", "a countdown leads a sign-in with no known end")
 
         // Two countdowns: the timer follows whichever text changes first.
@@ -220,18 +220,60 @@ public final class TDBAWSFooterPresentationTests: NSObject {
         // Three or more: the soonest and a count.
         var third = sso("zeta-sso", left: 9 * 3600 + 30); third["id"] = "third"
         value = footer([sso("alpha-sso", left: 5 * 3600 + 10), console(left: 2 * 3600 + 40), third])
-        try check(title(value) == "AWS · console-admin 2h 1m · +2" && value["compactTitle"] as? String == "AWS · console-admin 2h 1m" &&
-                  value["shortTitle"] as? String == "AWS · 2h 1m" && near(refresh(value), 10), "three sign-ins show the soonest and a count")
+        try check(title(value) == "AWS · console-admin 2h 1m · +2" && value["compactTitle"] as? String == "AWS · console-admin 2h 1m · +2" &&
+                  value["shortTitle"] as? String == "AWS · 2h 1m · +2" && near(refresh(value), 10), "three sign-ins show the soonest and a count")
         try check(value["spoken"] as? String == "console-admin, 2 hours 1 minute left. alpha-sso, 5 hours 1 minute left. zeta-sso, 9 hours 1 minute left" &&
                   detail(value).contains("zeta-sso: signed in, 9 h 1 min left"), "three sign-ins are all described")
         value = footer([sso("alpha-sso", left: 590.75), console(left: 581.5), third])
         try check(title(value) == "AWS · console-admin 9:42 · +2" && near(refresh(value), 0.5), "only the countdown shown ticks in seconds")
         third["state"] = "signedOut"
         value = footer([sso("alpha-sso", left: 5 * 3600), console(left: 2 * 3600), third])
-        try check(title(value) == "AWS · zeta-sso Sign in · +2" && value["compactTitle"] as? String == "AWS · Sign in to zeta-sso" && attention(value), "an ended sign-in leads the count")
+        try check(title(value) == "AWS · zeta-sso Sign in · +2" && value["compactTitle"] as? String == "AWS · zeta-sso Sign in · +2" && attention(value), "an ended sign-in leads the count")
         third["signedInAt"] = nil
         value = footer([sso("alpha-sso", left: 5 * 3600), console(left: 2 * 3600), third])
         try check(title(value) == "AWS · console-admin 2h · alpha-sso 5h" && !attention(value), "a never used third sign-in is not counted")
+
+        // Titles for every width, richest first. Whatever leaves a sign-in
+        // out counts it, and a name is shortened before a sign-in is dropped.
+        func titles(_ value: [String: Any]) -> [String] { value["titles"] as? [String] ?? [] }
+        try check(titles(footer(live)) == ["AWS · 3h 12m"] && titles(footer(nil)) == ["AWS · 6 ready"], "one statement needs one title")
+        var second = sso("fixture-console-2", left: 11 * 3600 + 50 * 60); second["id"] = "second"
+        value = footer([sso("fixture-console", left: 11 * 3600 + 49 * 60), second])
+        try check(titles(value) == ["AWS · fixture-console 11h 49m · fixture-console-2 11h 50m",
+                                    "AWS · fixtur…nsole 11h 49m · fixtur…ole-2 11h 50m",
+                                    "AWS · fixture-console 11h 49m · +1", "AWS · fixtur…nsole 11h 49m · +1",
+                                    "AWS · 11h 49m · +1", "AWS · 11h 49m"], "two signed-in sign-ins at every width")
+        try check(titles(value).dropLast().allSatisfy { $0.hasSuffix(" 11h 50m") || $0.hasSuffix(" · +1") }, "only the last resort drops a sign-in without a count")
+        var fourth = sso("fixture-console-2", left: 12 * 3600); fourth["id"] = "fourth"
+        var legacyHost = sso("", left: 7 * 3600 + 56 * 60); legacyHost["id"] = "legacy-host"; legacyHost["startURL"] = "https://fixture-legacy.awsapps.com/start"
+        value = footer([sso("company-sso", left: 8 * 3600), sso("fixture-console", left: 11 * 3600), fourth, legacyHost])
+        try check(titles(value) == ["AWS · fixture-legacy.awsapps.com 7h 56m · +3",
+                                    "AWS · fixture-…pps.com 7h 56m · +3", "AWS · fixtur…s.com 7h 56m · +3",
+                                    "AWS · 7h 56m · +3", "AWS · 7h 56m"], "four sign-ins keep their count at every width but the last")
+        value = footer([sso("alpha-sso", left: 5 * 3600), console(state: "signedOut")])
+        try check(titles(value) == ["AWS · console-admin Sign in · alpha-sso 5h", "AWS · console-admin Sign in · +1", "AWS · Sign in · +1", "AWS · Sign in"], "an ended sign-in at every width")
+        value = footer([sso("alpha-sso", left: 3600), console(state: "signedOut", signedIn: false)])
+        try check(titles(value) == ["AWS · alpha-sso 1h", "AWS · 1h"], "a never used sign-in is not counted")
+        value = footer([sso("alpha-sso", state: "signedOut"), console(state: "signedOut", signedIn: false)])
+        try check(titles(value) == ["AWS · Sign in to alpha-sso", "AWS · Sign in"], "the only ended sign-in keeps its sentence")
+        try check(titles(footer(live, summary: summary("AWS · Access denied"))) == ["AWS · Access denied"], "a problem has one title")
+        try check(titles(footer([sso(state: "signingIn"), console(left: 3600)])) == ["AWS · Signing in…"], "signing in has one title")
+        for form in titles(footer([sso(String(repeating: "n", count: 40), left: 3600), console(left: 7200)])) {
+            try check(form.contains("1h") && (form.hasSuffix(" 2h") || form.hasSuffix(" 1h · +1") || form == "AWS · 1h"), "a name never appears without its time")
+        }
+        try check(TDBAWSFooterPresentation.middle("fixture-console-2", 12) == "fixtur…ole-2" && TDBAWSFooterPresentation.middle("short", 12) == "short" &&
+                  TDBAWSFooterPresentation.middle("abcdefghij", 5) == "ab…ij" && TDBAWSFooterPresentation.middle("abcdef", 2) == "abcdef" &&
+                  TDBAWSFooterPresentation.middle("abcdefghijklmno", 12).count == 12 && TDBAWSFooterPresentation.middle("abcdefghijklmn", 12).count == 14, "names are shortened in the middle")
+
+        // The width choice: the first title that fits, else the shortest.
+        func pick(_ widths: [Double], _ room: Double) -> Int {
+            TDBAWSFooterPresentation.indexOfTitle(widths: widths.map { NSNumber(value: $0) }, fitting: room)
+        }
+        try check(pick([350, 240, 120, 90], 754) == 0 && pick([350, 240, 120, 90], 350) == 0, "the richest title is used when it fits")
+        try check(pick([350, 240, 120, 90], 349.5) == 1 && pick([350, 240, 120, 90], 226) == 2, "the next title that fits is used")
+        try check(pick([350, 240, 120, 90], 100) == 3 && pick([350, 240, 120, 90], 10) == 3 && pick([350, 240, 120, 90], 0) == 3, "the shortest is the last resort")
+        try check(pick([], 500) == 0 && pick([80], 10) == 0 && pick([.nan, .infinity, 80], 100) == 2 && pick([120, 90], .nan) == 1, "odd widths never pick out of range")
+        try check(pick([300, 310, 200], 305) == 0, "order decides, not size")
 
         // Signing in.
         value = footer([sso("alpha-sso", state: "signingIn"), console(left: 3600)])

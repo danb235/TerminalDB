@@ -67,51 +67,63 @@ public final class TDBAWSFooterPresentation: NSObject {
         let lowered = base.title.lowercased()
         let problem = base.ready && base.attention && !lowered.contains("sign-in") && !lowered.contains("sign in")
 
-        // Three widths of the same statement: every sign-in shown, the most
-        // pressing one by name, and that one alone.
+        // The same statement at several widths, richest first. The status bar
+        // draws the first that fits. A form that leaves a sign-in out says how
+        // many with "+N", a name always keeps its time, and a long name is
+        // shortened in the middle before a sign-in is dropped.
         var title = base.title, compact = base.title, short = base.title, attention = base.attention
+        var titles: [String] = []
         var precise: [Int] = []     // sign-ins whose countdown the title shows
-        func segment(_ index: Int) -> String {
-            let name = signIns[index].title
+        func state(_ index: Int) -> String {
             switch phases[index] {
-            case .ended: return name + " Sign in"
-            case .lapsed: return name + " may have ended"
-            case .active(let left): return name + " " + countdown(left)
-            default: return name + " signed in"
+            case .ended: return "Sign in"
+            case .lapsed: return "may have ended"
+            case .active(let left): return countdown(left)
+            default: return "signed in"
             }
         }
+        func segment(_ index: Int, _ limit: Int) -> String { middle(signIns[index].title, limit) + " " + state(index) }
         if signingIn {
             title = "AWS · Signing in…"; compact = title; short = title; attention = problem
         } else if let first = shown.first {
+            let rest = shown.count - 1
+            let more = rest > 0 ? " · +\(rest)" : ""
+            // The most pressing sign-in alone, without its name.
+            let bare: String
             switch phases[first] {
-            case .ended:
-                short = "AWS · Sign in"
-                compact = several && ended.count == 1 ? "AWS · Sign in to " + signIns[first].title : short
-                attention = true
-            case .lapsed:
-                short = "AWS · Session may have ended"
-                compact = several && lapsed.count == 1 ? "AWS · " + signIns[first].title + " may have ended" : short
-                attention = true
-            case .active(let left):
-                short = "AWS · " + countdown(left)
-                compact = several ? "AWS · " + segment(first) : short
-                attention = attention || left <= attentionSeconds
-            default:
-                short = "AWS · Signed in"; compact = short
+            case .ended: bare = "AWS · Sign in"; attention = true
+            case .lapsed: bare = "AWS · Session may have ended"; attention = true
+            case .active(let left): bare = "AWS · " + countdown(left); attention = attention || left <= attentionSeconds
+            default: bare = "AWS · Signed in"
             }
-            switch shown.count {
-            case 1: title = compact
-            case 2: title = "AWS · " + segment(first) + " · " + segment(shown[1])
-            default: title = "AWS · " + segment(first) + " · +\(shown.count - 1)"
+            func named(_ limit: Int) -> String {
+                if rest == 0 {
+                    // The only sign-in with something to say. Its name matters
+                    // when other sign-ins exist.
+                    guard several else { return bare }
+                    switch phases[first] {
+                    case .ended: return "AWS · Sign in to " + middle(signIns[first].title, limit)
+                    case .lapsed: return "AWS · " + middle(signIns[first].title, limit) + " may have ended"
+                    case .active: return "AWS · " + segment(first, limit)
+                    default: return bare
+                    }
+                }
+                return "AWS · " + segment(first, limit) + more
             }
-            precise = shown.count == 2 ? shown : [first]
+            func full(_ limit: Int) -> String {
+                rest == 1 ? "AWS · " + segment(first, limit) + " · " + segment(shown[1], limit) : named(limit)
+            }
+            title = full(Int.max); compact = named(Int.max); short = bare + more
+            for form in nameLimits.map(full) + nameLimits.map(named) + [short, bare] where !titles.contains(form) { titles.append(form) }
+            precise = rest == 1 ? shown : [first]
             if problem {
                 // Keep the problem in the footer. The sign-in state moves to
                 // the tooltip, the spoken value and the menu.
                 title = base.title; compact = base.title; short = base.title; attention = true
-                precise = []
+                titles = []; precise = []
             }
         }
+        if titles.isEmpty { titles = [title] }
 
         // The tooltip and the spoken value describe every sign-in, in the
         // same order. Seconds are spoken only when the footer shows them.
@@ -177,9 +189,31 @@ public final class TDBAWSFooterPresentation: NSObject {
                           "operation": startOperation, "payload": payload, "signIn": signIn.id,
                           "hint": (reauthenticate ? "Reauthenticate " : "Sign in to ") + signIn.title])
         }
-        return ["title": title, "compactTitle": compact, "shortTitle": short, "attention": attention,
+        return ["title": title, "compactTitle": compact, "shortTitle": short, "titles": titles, "attention": attention,
                 "detail": sentences.joined(separator: " "), "spoken": spoken,
                 "refreshAfter": refresh, "items": items, "hasSignIns": true]
+    }
+
+    // MARK: Fitting the title
+
+    // Name lengths to try, in characters, before giving up a sign-in.
+    static let nameLimits = [Int.max, 24, 16, 12]
+
+    // Keeps both ends of a long name, which is where similar names differ.
+    // A name only a character or two over the limit is left whole.
+    static func middle(_ name: String, _ limit: Int) -> String {
+        guard limit >= 3, limit < Int.max - 2, name.count > limit + 2 else { return name }
+        let tail = (limit - 1) / 2, head = limit - 1 - tail
+        return String(name.prefix(head)) + "…" + String(name.suffix(tail))
+    }
+
+    // Which title to draw: the first, richest one whose measured width fits
+    // the room the status bar has, or the last and shortest when none does.
+    @objc(indexOfTitleWithWidths:fitting:)
+    public static func indexOfTitle(widths: [NSNumber], fitting available: Double) -> Int {
+        guard !widths.isEmpty else { return 0 }
+        for (index, width) in widths.enumerated() where width.doubleValue.isFinite && width.doubleValue <= available { return index }
+        return widths.count - 1
     }
 
     // MARK: Snapshot fallback
@@ -207,7 +241,7 @@ public final class TDBAWSFooterPresentation: NSObject {
         if !title.hasPrefix("AWS") { title = "AWS · " + title }
         let count = (summary["attentionCount"] as? NSNumber).flatMap { isBoolean($0) ? nil : $0.doubleValue } ?? 0
         let attention = count > 0 && state == "ready"
-        let result: [String: Any] = ["title": title, "compactTitle": title, "shortTitle": title, "attention": attention, "detail": detail,
+        let result: [String: Any] = ["title": title, "compactTitle": title, "shortTitle": title, "titles": [title], "attention": attention, "detail": detail,
                                      "spoken": spokenTitle(title), "refreshAfter": 0.0,
                                      "items": [[String: Any]](), "hasSignIns": false]
         return (state == "ready", title, detail, attention, result)
