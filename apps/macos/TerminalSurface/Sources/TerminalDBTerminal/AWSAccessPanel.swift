@@ -1743,7 +1743,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         if isLocalWorkstation && signIn.canConfigure {
             let lengthItem = NSMenuItem(title: "Session Length", action: nil, keyEquivalent: "")
             let lengths = NSMenu(); lengths.autoenablesItems = false; lengths.delegate = self
-            let automatic = signIn.durationSource == "custom" ? "Automatic (AWS default 8 hours)" : "Automatic (" + signIn.lengthDescription + ")"
+            let automatic = signIn.durationSource == "custom" ? "Automatic (AWS default " + AWSSignInPresentation.length(AWSSignInPresentation.defaultDuration(kind: signIn.kind)) + ")" : "Automatic (" + signIn.lengthDescription + ")"
             addMenuItem(automatic, to: lengths) { [weak self] in self?.configureSession(signIn.id, duration: nil) }
             lengths.items.last?.state = signIn.durationSource == "custom" ? .off : .on
             lengths.addItem(.separator())

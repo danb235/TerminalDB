@@ -320,6 +320,9 @@ struct AWSSignInSummary: Equatable {
 
 struct AWSSignInPresentation {
     static let defaultDuration: Double = 8 * 3600
+    // AWS's documented default for an IAM user's `aws login` session.
+    static let consoleDefaultDuration: Double = 12 * 3600
+    static func defaultDuration(kind: String) -> Double { kind == "console" ? consoleDefaultDuration : defaultDuration }
     static let lengthChoices: [Double] = [3600, 4 * 3600, 8 * 3600, 12 * 3600, 24 * 3600, 7 * 86400, 30 * 86400, 90 * 86400]
     static let endingSoon: Double = 30 * 60
 
@@ -360,7 +363,7 @@ struct AWSSignInPresentation {
             let kind = value["kind"] as? String ?? "sso"
             guard kind == "sso" || kind == "console" else { return nil }
             func time(_ key: String) -> Double? { (value[key] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil } }
-            let duration = (value["duration"] as? Double).flatMap { $0.isFinite && $0 >= 900 ? $0 : nil } ?? defaultDuration
+            let duration = (value["duration"] as? Double).flatMap { $0.isFinite && $0 >= 900 ? $0 : nil } ?? defaultDuration(kind: kind)
             let state = value["state"] as? String ?? "unknown"
             let profileIDs = value["profileIds"] as? [String] ?? []
             let name = value["name"] as? String ?? ""
