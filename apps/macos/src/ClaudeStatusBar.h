@@ -18,8 +18,9 @@ NS_ASSUME_NONNULL_BEGIN
  didRequestRemoveProfile:(ClaudeProfile *)profile;
 - (void)claudeStatusBarDidRequestUsagePanel:(ClaudeStatusBar *)statusBar;
 - (void)claudeStatusBarDidRequestAWSAccounts:(ClaudeStatusBar *)statusBar;
-// A sign-in action chosen from the AWS footer menu: aws.signIn.start or
-// aws.signIn.cancel, with the payload to send unchanged.
+// A sign-in action chosen from the AWS footer popover, the main menu or a
+// reminder: aws.signIn.start or aws.signIn.cancel, with the payload to send
+// unchanged.
 - (void)claudeStatusBar:(ClaudeStatusBar *)statusBar
  didRequestAWSOperation:(NSString *)operation
                 payload:(NSDictionary *)payload;
@@ -45,6 +46,20 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSDictionary *)peerUsagePresentation;
 - (void)applyPeerState:(NSDictionary *)state;
 - (void)applyAWSStatus:(NSDictionary *)snapshot;
+// Opens the AWS sign-ins popover above the footer item, with the keyboard
+// focus on the first sign-in that needs action. Without sign-ins it opens
+// the Accounts panel instead.
+- (void)showAWSSignIns;
+// The same, with the focus on one sign-in when it has a button.
+- (void)showAWSSignInsFocusingSignIn:(nullable NSString *)signIn;
+// YES when this tab runs on This Mac, at least one sign-in needs a sign-in,
+// and no sign-in is running.
+- (BOOL)canSignInToAllAWS;
+// Signs in to each sign-in that needs it, one after another.
+- (void)signInToAllAWS;
+// Starts the sign-in or reauthentication for one sign-in, as its popover
+// button would. NO when that is not possible now.
+- (BOOL)performAWSRenewalForSignIn:(NSString *)signIn;
 
 - (instancetype)initWithFrame:(NSRect)frame
              claudeExecutable:(nullable NSString *)claudeExecutable

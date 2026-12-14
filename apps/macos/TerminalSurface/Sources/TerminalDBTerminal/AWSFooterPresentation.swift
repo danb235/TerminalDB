@@ -13,6 +13,8 @@ public final class TDBAWSFooterPresentation: NSObject {
     private static let maximumSignIns = 32
     private static let attentionSeconds = 30 * 60
     private static let secondsModeLimit = 10 * 60
+    // Above this much time left the footer is quiet: hours only, no names.
+    static let quietSeconds = 60 * 60
 
     @objc(footerForSnapshot:local:now:)
     public static func footer(for snapshot: NSDictionary, local: Bool, now: Date) -> NSDictionary {
@@ -67,63 +69,52 @@ public final class TDBAWSFooterPresentation: NSObject {
         let lowered = base.title.lowercased()
         let problem = base.ready && base.attention && !lowered.contains("sign-in") && !lowered.contains("sign in")
 
-        // The same statement at several widths, richest first. The status bar
-        // draws the first that fits. A form that leaves a sign-in out says how
-        // many with "+N", a name always keeps its time, and a long name is
-        // shortened in the middle before a sign-in is dropped.
-        var title = base.title, compact = base.title, short = base.title, attention = base.attention
+        // The footer is quiet while nothing is wrong: the soonest end, in
+        // hours, with no names. It names a sign-in only when that one needs
+        // the user: in its last hour, or after it ended. Those attention forms
+        // come at several widths, richest first, and the status bar draws the
+        // first that fits. A sign-in they leave out is counted with "+N".
+        var title = base.title, attention = base.attention
         var titles: [String] = []
-        var precise: [Int] = []     // sign-ins whose countdown the title shows
-        func state(_ index: Int) -> String {
-            switch phases[index] {
-            case .ended: return "Sign in"
-            case .lapsed: return "may have ended"
-            case .active(let left): return countdown(left)
-            default: return "signed in"
-            }
+        var precise: [Int] = []     // sign-ins whose countdown the title shows in seconds
+        let needing = ended + lapsed
+        let ending = active.filter { (seconds($0) ?? Int.max) <= quietSeconds }
+        func forms(_ named: (Int) -> String, _ bare: String, _ more: String) -> [String] {
+            var result: [String] = []
+            for form in nameLimits.map({ named($0) + more }) + [bare + more, bare] where !result.contains(form) { result.append(form) }
+            return result
         }
-        func segment(_ index: Int, _ limit: Int) -> String { middle(signIns[index].title, limit) + " " + state(index) }
         if signingIn {
-            title = "AWS · Signing in…"; compact = title; short = title; attention = problem
-        } else if let first = shown.first {
-            let rest = shown.count - 1
-            let more = rest > 0 ? " · +\(rest)" : ""
-            // The most pressing sign-in alone, without its name.
-            let bare: String
-            switch phases[first] {
-            case .ended: bare = "AWS · Sign in"; attention = true
-            case .lapsed: bare = "AWS · Session may have ended"; attention = true
-            case .active(let left): bare = "AWS · " + countdown(left); attention = attention || left <= attentionSeconds
-            default: bare = "AWS · Signed in"
-            }
-            func named(_ limit: Int) -> String {
-                if rest == 0 {
-                    // The only sign-in with something to say. Its name matters
-                    // when other sign-ins exist.
-                    guard several else { return bare }
-                    switch phases[first] {
-                    case .ended: return "AWS · Sign in to " + middle(signIns[first].title, limit)
-                    case .lapsed: return "AWS · " + middle(signIns[first].title, limit) + " may have ended"
-                    case .active: return "AWS · " + segment(first, limit)
-                    default: return bare
-                    }
-                }
-                return "AWS · " + segment(first, limit) + more
-            }
-            func full(_ limit: Int) -> String {
-                rest == 1 ? "AWS · " + segment(first, limit) + " · " + segment(shown[1], limit) : named(limit)
-            }
-            title = full(Int.max); compact = named(Int.max); short = bare + more
-            for form in nameLimits.map(full) + nameLimits.map(named) + [short, bare] where !titles.contains(form) { titles.append(form) }
-            precise = rest == 1 ? shown : [first]
-            if problem {
-                // Keep the problem in the footer. The sign-in state moves to
-                // the tooltip, the spoken value and the menu.
-                title = base.title; compact = base.title; short = base.title; attention = true
-                titles = []; precise = []
-            }
+            title = "AWS · Signing in…"; attention = problem
+        } else if problem, !shown.isEmpty {
+            // Keep the problem in the footer. The sign-in state stays in the
+            // tooltip, the spoken value and the popover.
+            attention = true
+        } else if needing.count > 1 {
+            titles = ["AWS · Sign in · \(needing.count)", "AWS · Sign in"]; attention = true
+        } else if let first = needing.first {
+            let name = signIns[first].title
+            let more = ending.isEmpty ? "" : " · +\(ending.count)"
+            titles = phases[first] == .ended
+                ? forms({ "AWS · Sign in to " + middle(name, $0) }, "AWS · Sign in", more)
+                : forms({ "AWS · " + middle(name, $0) + " may have ended" }, "AWS · Session may have ended", more)
+            attention = true
+        } else if let first = ending.first, let left = seconds(first) {
+            let name = signIns[first].title
+            let more = ending.count > 1 ? " · +\(ending.count - 1)" : ""
+            titles = forms({ "AWS · " + middle(name, $0) + " " + countdown(left) }, "AWS · " + countdown(left), more)
+            attention = attention || left <= attentionSeconds
+            precise = [first]
+        } else if let first = active.first, let left = seconds(first) {
+            title = "AWS · " + quiet(left)
+        } else if !open.isEmpty {
+            title = "AWS · Signed in"
+        } else if !problem {
+            // Nothing is signed in and nothing ended recently. An invitation,
+            // not an alarm.
+            title = "AWS · Sign in"; attention = false
         }
-        if titles.isEmpty { titles = [title] }
+        if let first = titles.first { title = first } else { titles = [title] }
 
         // The tooltip and the spoken value describe every sign-in, in the
         // same order. Seconds are spoken only when the footer shows them.
@@ -146,52 +137,84 @@ public final class TDBAWSFooterPresentation: NSObject {
             }
             phrases.append(several ? signIns[index].title + ", " + state : state.prefix(1).uppercased() + state.dropFirst())
         }
-        if order.count > 8 { sentences.append("\(order.count - 8) more in the menu.") }
+        if order.count > 8 { sentences.append("\(order.count - 8) more. Click to see them all.") }
         if estimated { sentences.append(estimateNote) }
         if !base.detail.isEmpty { sentences.append(base.detail) }
         var spoken = phrases.joined(separator: ". ")
         if problem || shown.isEmpty && !signingIn { spoken = spokenTitle(base.title) + ". " + spoken }
 
-        // The next moment at which anything described here changes by time
-        // alone: a sign-in reaching its end, a minute passing for the tooltip,
-        // or a second passing for a countdown the title shows in seconds.
-        var refresh = 0.0
-        func consider(_ wait: Double) { if wait > 0, refresh == 0 || wait < refresh { refresh = wait } }
+        // The next moment at which the title changes by time alone: a shown
+        // countdown ticking, a sign-in entering its last hour, or one ending.
+        // The tooltip and spoken value are redrawn with every status update.
+        var refresh = 0.0, rowsRefresh = 0.0
+        func sooner(_ wait: Double, _ current: inout Double) { if wait > 0, current == 0 || wait < current { current = wait } }
+        let titleCounts = !signingIn && !(problem && !shown.isEmpty)
         for index in active {
             guard let left = seconds(index), let end = signIns[index].expectedEnd else { continue }
             let remaining = end - clock
-            consider(remaining)
-            consider(remaining - Double(left <= secondsModeLimit ? ((left + 59) / 60 - 1) * 60 : nextChange(left)))
-            if precise.contains(index) { consider(remaining - Double(nextChange(left))) }
+            // A popover row shows every countdown, in minutes or in seconds.
+            sooner(remaining - Double(nextChange(left)), &rowsRefresh)
+            sooner(remaining, &refresh)
+            guard titleCounts else { continue }
+            if left > quietSeconds {
+                sooner(remaining - Double(quietSeconds), &refresh)
+                if index == active.first, needing.isEmpty, ending.isEmpty { sooner(remaining - Double(nextQuietChange(left)), &refresh) }
+            } else if precise.contains(index) {
+                sooner(remaining - Double(nextChange(left)), &refresh)
+            }
+        }
+        // A reminder for an ended sign-in lapses a day after it ended.
+        for index in ended {
+            let signIn = signIns[index]
+            guard signIn.state == "signedOut", let last = signIn.endedAt ?? [signIn.expectedEnd, signIn.signedInAt].compactMap({ $0 }).max() else { continue }
+            sooner(last + reminderWindow - clock + 1, &refresh)
         }
 
-        var items: [[String: Any]] = []
+        // One popover row per sign-in. Sign-ins never used on this Mac follow
+        // the others as a quiet group, unless there are no others.
+        let grouped = phases.contains { $0 != .never }
+        var rows: [[String: Any]] = []
+        var needsSignIn = 0
         for (index, signIn) in signIns.enumerated() {
-            if index > 0 { items.append(["kind": "separator", "title": "", "enabled": false, "operation": "", "payload": [String: Any]()]) }
-            items.append(["kind": "info", "title": signIn.title + " · " + rowState(signIn, phases[index], now: now),
-                          "enabled": false, "operation": "", "payload": [String: Any](), "signIn": signIn.id])
-            guard local else { continue }
-            if phases[index] == .signingIn {
-                // Naming the attempt keeps a late click from cancelling a newer sign-in.
-                items.append(["kind": "action", "title": "Cancel Sign-In", "enabled": true, "operation": cancelOperation,
-                              "payload": attempt.map { ["signInAttempt": $0] } ?? [String: Any](), "signIn": signIn.id, "hint": "Cancel the sign-in for " + signIn.title])
-                continue
-            }
-            guard !signIn.start.isEmpty else { continue }
-            var reauthenticate = false
-            switch phases[index] {
-            case .active, .signedIn: reauthenticate = true
+            let phase = phases[index]
+            var row: [String: Any] = ["id": signIn.id, "title": signIn.title, "state": rowLine(signIn, phase, now: now),
+                                      "phase": phaseName(phase), "group": grouped && phase == .never ? "unused" : "main"]
+            var alert = phase == .ended || phase == .lapsed
+            if case .active(let left) = phase { alert = left <= attentionSeconds }
+            row["attention"] = alert
+            var wants = false
+            switch phase {
+            case .ended, .lapsed, .unknown: wants = true
+            case .never: wants = !grouped
             default: break
             }
-            var payload = signIn.start
-            if reauthenticate && signIn.canRestart { payload["restart"] = true }
-            items.append(["kind": "action", "title": reauthenticate ? "Reauthenticate" : "Sign In", "enabled": !signingIn,
-                          "operation": startOperation, "payload": payload, "signIn": signIn.id,
-                          "hint": (reauthenticate ? "Reauthenticate " : "Sign in to ") + signIn.title])
+            if local {
+                if phase == .signingIn {
+                    row["action"] = ["title": "Cancel", "operation": cancelOperation, "enabled": true,
+                                     "payload": attempt.map { ["signInAttempt": $0] } ?? [String: Any](), "hint": "Cancel the sign-in for " + signIn.title]
+                } else if !signIn.start.isEmpty {
+                    var reauthenticate = false
+                    switch phase {
+                    case .active, .signedIn: reauthenticate = true
+                    default: break
+                    }
+                    var payload = signIn.start
+                    if reauthenticate && signIn.canRestart { payload["restart"] = true }
+                    row["action"] = ["title": reauthenticate ? "Reauthenticate" : "Sign In", "operation": startOperation, "enabled": !signingIn,
+                                     "payload": payload, "hint": (reauthenticate ? "Reauthenticate " : "Sign in to ") + signIn.title]
+                    // What Sign In to All sends: the catalog's payload, unchanged.
+                    if wants { row["start"] = signIn.start; needsSignIn += 1 }
+                }
+            }
+            row["needsSignIn"] = wants && row["start"] != nil
+            rows.append(row)
         }
-        return ["title": title, "compactTitle": compact, "shortTitle": short, "titles": titles, "attention": attention,
+        rows = rows.filter { $0["group"] as? String == "main" } + rows.filter { $0["group"] as? String == "unused" }
+
+        return ["title": title, "titles": titles, "attention": attention,
                 "detail": sentences.joined(separator: " "), "spoken": spoken,
-                "refreshAfter": refresh, "items": items, "hasSignIns": true]
+                "refreshAfter": refresh, "rowsRefreshAfter": rowsRefresh, "rows": rows,
+                "signInAllCount": needsSignIn, "hasSignIns": true]
     }
 
     // MARK: Fitting the title
@@ -241,9 +264,9 @@ public final class TDBAWSFooterPresentation: NSObject {
         if !title.hasPrefix("AWS") { title = "AWS · " + title }
         let count = (summary["attentionCount"] as? NSNumber).flatMap { isBoolean($0) ? nil : $0.doubleValue } ?? 0
         let attention = count > 0 && state == "ready"
-        let result: [String: Any] = ["title": title, "compactTitle": title, "shortTitle": title, "titles": [title], "attention": attention, "detail": detail,
-                                     "spoken": spokenTitle(title), "refreshAfter": 0.0,
-                                     "items": [[String: Any]](), "hasSignIns": false]
+        let result: [String: Any] = ["title": title, "titles": [title], "attention": attention, "detail": detail,
+                                     "spoken": spokenTitle(title), "refreshAfter": 0.0, "rowsRefreshAfter": 0.0,
+                                     "rows": [[String: Any]](), "signInAllCount": 0, "hasSignIns": false]
         return (state == "ready", title, detail, attention, result)
     }
 
@@ -334,6 +357,54 @@ public final class TDBAWSFooterPresentation: NSObject {
         return rest == 0 ? "\(hours)h" : "\(hours)h \(rest)m"
     }
 
+    // The quiet form: whole hours, to the nearest, or whole days.
+    static func quiet(_ seconds: Int) -> String {
+        let hours = (seconds + 1800) / 3600
+        return hours >= 48 ? "\(hours / 24)d" : "\(max(1, hours))h"
+    }
+
+    // Whole seconds remaining at which the quiet form next differs. It never
+    // waits past the start of the last hour, where the title changes form.
+    static func nextQuietChange(_ seconds: Int) -> Int {
+        let hours = (seconds + 1800) / 3600
+        let boundary = hours >= 48 ? (hours / 24) * 86400 - 1801 : hours * 3600 - 1801
+        return max(quietSeconds, boundary)
+    }
+
+    static func phaseName(_ phase: Phase) -> String {
+        switch phase {
+        case .signingIn: return "signingIn"
+        case .active: return "active"
+        case .signedIn: return "signedIn"
+        case .lapsed: return "lapsed"
+        case .ended: return "ended"
+        case .never: return "never"
+        case .unknown: return "unknown"
+        }
+    }
+
+    // The one state line of a popover row. The popover redraws while it is
+    // open, so the last ten minutes count in seconds.
+    static func rowLine(_ signIn: SignIn, _ phase: Phase, now: Date) -> String {
+        switch phase {
+        case .signingIn: return "Signing in…"
+        case .active(let seconds):
+            guard let end = signIn.expectedEnd else { return "Signed in" }
+            let left = seconds <= secondsModeLimit ? countdown(seconds) : AWSSessionPresentation.remaining(Double(seconds))
+            return left + " left · " + until(signIn, end, now: now)
+        case .signedIn: return "Signed in"
+        case .lapsed:
+            return signIn.expectedEnd.map { "May have ended · about " + AWSSessionPresentation.moment($0, now: now) } ?? "May have ended"
+        case .ended:
+            if let end = signIn.endedAt ?? (signIn.state == "signedIn" ? signIn.expectedEnd : nil) {
+                return "Signed out · ended " + AWSSessionPresentation.moment(end, now: now)
+            }
+            return "Signed out"
+        case .never: return "Not signed in"
+        case .unknown: return "Status unknown"
+        }
+    }
+
     // Whole seconds remaining at which the countdown text next differs.
     static func nextChange(_ seconds: Int) -> Int {
         if seconds <= secondsModeLimit { return seconds - 1 }
@@ -359,27 +430,6 @@ public final class TDBAWSFooterPresentation: NSObject {
         (signIn.endIsEstimate ? "until about " : "until ") + AWSSessionPresentation.moment(end, now: now)
     }
 
-    // The state half of a menu row. A menu does not redraw while it is open,
-    // so it never shows seconds.
-    static func rowState(_ signIn: SignIn, _ phase: Phase, now: Date) -> String {
-        switch phase {
-        case .signingIn: return "Signing in, finish in your browser"
-        case .active(let seconds):
-            guard let end = signIn.expectedEnd else { return "Signed in" }
-            return compact(minutes: (seconds + 59) / 60) + " left, " + until(signIn, end, now: now)
-        case .signedIn: return "Signed in"
-        case .lapsed:
-            return signIn.expectedEnd.map { "May have ended, expected about " + AWSSessionPresentation.moment($0, now: now) } ?? "May have ended"
-        case .ended:
-            if let end = signIn.endedAt ?? (signIn.state == "signedIn" ? signIn.expectedEnd : nil) {
-                return "Signed out, ended " + AWSSessionPresentation.moment(end, now: now)
-            }
-            return "Signed out"
-        case .never: return "Not signed in"
-        case .unknown: return "Status unknown"
-        }
-    }
-
     // One tooltip sentence about the sign-in the footer is showing.
     static func sentence(_ signIn: SignIn, _ phase: Phase, now: Date) -> String {
         let name = signIn.title
@@ -400,5 +450,65 @@ public final class TDBAWSFooterPresentation: NSObject {
         case .never: return name + ": not signed in."
         case .unknown: return name + ": sign-in status unknown."
         }
+    }
+}
+
+// Sign In to All: the service runs one browser sign-in at a time, so this
+// starts each sign-in that needs it in turn. It is driven only by footer
+// presentations and the clock, which keeps it testable without a service.
+@objc(TDBAWSSignInChain)
+public final class TDBAWSSignInChain: NSObject {
+    // How long a started sign-in may go unseen before the chain moves on.
+    static let startTimeout: Double = 20
+
+    private var queue: [String] = []
+    private var current: String?
+    private var startedAt = 0.0
+    private var seen = false
+
+    @objc public var isRunning: Bool { current != nil || !queue.isEmpty }
+    /// Sign-ins that are still waiting for their turn, in order.
+    @objc public var waitingIDs: [String] { queue }
+    /// The sign-in the chain started last and is waiting on, or "".
+    @objc public var currentID: String { current ?? "" }
+
+    private static func rows(_ footer: NSDictionary) -> [[String: Any]] { (footer as? [String: Any])?["rows"] as? [[String: Any]] ?? [] }
+
+    /// Queues every sign-in that needs a sign-in, in the order shown.
+    @objc(beginWithFooter:) public func begin(_ footer: NSDictionary) {
+        cancel()
+        queue = Self.rows(footer).filter { $0["needsSignIn"] as? Bool == true }.compactMap { $0["id"] as? String }
+    }
+
+    /// Stops the chain. A sign-in already open in the browser is not touched.
+    @objc public func cancel() { queue = []; current = nil; seen = false; startedAt = 0 }
+
+    /// Call with every new presentation. Returns the next request to send,
+    /// `{operation, payload, signIn}`, or nil when there is nothing to do yet.
+    @objc(advanceWithFooter:now:) public func advance(_ footer: NSDictionary, now: Date) -> NSDictionary? {
+        guard isRunning else { return nil }
+        let rows = Self.rows(footer)
+        // A footer without rows is a status gap, not an answer. Wait.
+        guard !rows.isEmpty else { return nil }
+        func row(_ id: String) -> [String: Any]? { rows.first { $0["id"] as? String == id } }
+        let clock = now.timeIntervalSince1970
+        if let id = current {
+            let phase = row(id)?["phase"] as? String
+            if phase == "signingIn" { seen = true; return nil }
+            // Not seen signing in yet: give the service a moment, unless the
+            // sign-in is already done or gone.
+            let pending = phase != nil && row(id)?["needsSignIn"] as? Bool == true
+            if !seen && pending && clock - startedAt < Self.startTimeout && clock >= startedAt { return nil }
+            current = nil; seen = false
+        }
+        // Another sign-in is open in the browser. The service would refuse a second.
+        guard !rows.contains(where: { $0["phase"] as? String == "signingIn" }) else { return nil }
+        while !queue.isEmpty {
+            let id = queue.removeFirst()
+            guard let next = row(id), next["needsSignIn"] as? Bool == true, let payload = next["start"] as? [String: Any], !payload.isEmpty else { continue }
+            current = id; startedAt = clock; seen = false
+            return ["operation": TDBAWSFooterPresentation.startOperation, "payload": payload, "signIn": id] as NSDictionary
+        }
+        return nil
     }
 }

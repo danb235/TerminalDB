@@ -348,6 +348,15 @@ static BOOL TerminalDBReapShell(pid_t pid) {
     // Real interactive terminal, disposable storage, no scripted UI fixtures.
     BOOL terminalQA = [NSProcessInfo.processInfo.arguments
         containsObject:@"--terminal-qa"] || [NSProcessInfo.processInfo.environment[@"TERMINALDB_PEER_QA"] isEqualToString:@"1"];
+    // AWS sign-in reminders are posted by the app, never by the session host.
+    // A fixture run records what it would post and asks for no permission.
+    if (!TerminalDBRunsSessionHost()) {
+        __weak AppDelegate *weakSelf = self;
+        [TDBAWSSignInReminders.shared activateRecordingOnly:(backgroundTabQA || visualQA || terminalQA)
+                                                    handler:^(NSString *signIn, BOOL renew) {
+            [weakSelf handleAWSSignInReminder:signIn renew:renew attempt:0];
+        }];
+    }
     NSString *launchFixtureRoot = nil;
     if (backgroundTabQA || visualQA || terminalQA) {
         launchFixtureRoot = [NSTemporaryDirectory()
@@ -849,6 +858,19 @@ static BOOL TerminalDBReapShell(pid_t pid) {
                                    action:@selector(showAccounts:)
                             keyEquivalent:@""];
     accounts.target = self;
+    // Control Command A opens the AWS sign-ins popover on the key window.
+    NSMenuItem *awsSignIns =
+        [applicationMenu addItemWithTitle:@"AWS Sign-Ins…"
+                                   action:@selector(showAWSSignIns:)
+                            keyEquivalent:@"a"];
+    awsSignIns.keyEquivalentModifierMask =
+        NSEventModifierFlagControl | NSEventModifierFlagCommand;
+    awsSignIns.target = self;
+    NSMenuItem *awsSignInToAll =
+        [applicationMenu addItemWithTitle:@"Sign In to All AWS Sign-Ins"
+                                   action:@selector(signInToAllAWSSignIns:)
+                            keyEquivalent:@""];
+    awsSignInToAll.target = self;
     [applicationMenu addItem:NSMenuItem.separatorItem];
 
     NSMenuItem *services =
@@ -1782,6 +1804,66 @@ static BOOL TerminalDBReapShell(pid_t pid) {
     [[[self rootController] activeTerminalController] showAccountsProvider:1];
 }
 
+// The footer that is on screen for the active tab. A split pane may draw
+// its footer in the pane that hosts it.
+- (ClaudeStatusBar *)activeAWSStatusBar {
+    AppDelegate *pane = [[self rootController] activeTerminalController];
+    while (pane.claudeStatusBar.window == nil && pane.embeddedSplitOwner) pane = pane.embeddedSplitOwner;
+    return pane.claudeStatusBar;
+}
+
+- (void)showAWSSignIns:(id)sender {
+    (void)sender;
+    [[self activeAWSStatusBar] showAWSSignIns];
+}
+
+- (void)signInToAllAWSSignIns:(id)sender {
+    (void)sender;
+    [[self activeAWSStatusBar] signInToAllAWS];
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(signInToAllAWSSignIns:)) return [[self activeAWSStatusBar] canSignInToAllAWS];
+    return YES;
+}
+
+// A click on the reminder that an AWS sign-in is about to end. Its button
+// renews exactly that sign-in. A click on the notification itself brings the
+// window forward and opens the sign-ins. When the click started the app, the
+// tab on this Mac needs a moment to connect and read its status first.
+- (void)handleAWSSignInReminder:(NSString *)signIn renew:(BOOL)renew attempt:(NSUInteger)attempt {
+    AppDelegate *root = [self rootController];
+    NSMutableArray<AppDelegate *> *candidates = [NSMutableArray array];
+    AppDelegate *active = [root activeTerminalController];
+    if (active) [candidates addObject:active];
+    for (AppDelegate *controller in root.windowControllers) if (controller != active) [candidates addObject:controller];
+    AppDelegate *pane = nil;
+    for (AppDelegate *candidate in candidates) {
+        TDBSessionClient *client = candidate.sessionClient;
+        NSString *state = candidate.awsStatusSnapshot[@"state"];
+        if (client == nil || client.workstationID.length > 0 || !client.connected || client.ended) continue;
+        if (![state isKindOfClass:NSString.class] || !([state isEqualToString:@"ready"] || [state isEqualToString:@"stale"])) continue;
+        pane = candidate;
+        break;
+    }
+    if (pane == nil) {
+        if (attempt < 15) {
+            __weak AppDelegate *weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [weakSelf handleAWSSignInReminder:signIn renew:renew attempt:attempt + 1];
+            });
+        } else {
+            [NSApp activateIgnoringOtherApps:YES];
+            [[root activeTerminalController] showAccountsProvider:1];
+        }
+        return;
+    }
+    if (renew && [pane.claudeStatusBar performAWSRenewalForSignIn:signIn]) return;
+    [NSApp activateIgnoringOtherApps:YES];
+    [pane.claudeStatusBar.window makeKeyAndOrderFront:nil];
+    [pane.claudeStatusBar showAWSSignInsFocusingSignIn:signIn];
+}
+
 - (void)showAccounts:(id)sender {
     (void)sender;
     AppDelegate *pane = [[self rootController] activeTerminalController];
@@ -1919,6 +2001,9 @@ static BOOL TerminalDBReapShell(pid_t pid) {
                 @"summary": @{@"state": @"unavailable", @"title": oldHost ? @"AWS · Update needed" : @"AWS · Unavailable", @"detail": detail}};
         }
         pane.awsStatusSnapshot = snapshot;
+        // Reminders are for sign-ins on this Mac. Every window reports the
+        // same status, and the shared scheduler posts each reminder once.
+        if (client.workstationID.length == 0) [TDBAWSSignInReminders.shared updateWithSnapshot:snapshot];
         [pane.claudeStatusBar applyAWSStatus:snapshot];
         [pane.awsAccountsPanel applyStatusSnapshot:snapshot];
         if (pane.awsStatusRefreshPending) [pane refreshAWSStatus];
@@ -6120,7 +6205,7 @@ static BOOL TerminalDBReapShell(pid_t pid) {
     [self showAccountsProvider:1];
 }
 
-// One-click sign-in from the footer menu. It goes through the same client the
+// One-click sign-in from the footer popover, the main menu or a reminder. It goes through the same client the
 // footer's status came from, and only for a connected tab on this Mac. Anything
 // else is handled in the Accounts panel.
 - (void)claudeStatusBar:(ClaudeStatusBar *)statusBar
@@ -7896,6 +7981,14 @@ static BOOL TerminalDBReapShell(pid_t pid) {
 
     if (![TDBAWSFooterPresentationTests run]) {
         fprintf(stderr, "FAIL AWS footer presentation\n");
+        failures++;
+    }
+    if (![TDBAWSFooterPopoverTests run]) {
+        fprintf(stderr, "FAIL AWS footer popover\n");
+        failures++;
+    }
+    if (![TDBAWSSignInRemindersTests run]) {
+        fprintf(stderr, "FAIL AWS sign-in reminders\n");
         failures++;
     }
     if (![ClaudeStatusBar runUsageNormalizationSelfTests] || ![ClaudeStatusBar runInterfaceSelfTests]) {
