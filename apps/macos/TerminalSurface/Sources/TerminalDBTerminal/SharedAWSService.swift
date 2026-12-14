@@ -421,7 +421,7 @@ final class SharedAWSService {
                     }
                     let manual = payload["manual"] as? Bool == true
                     let accepted = self.checkLocal(profile, manual: manual, receiving: receiving)
-                    if manual && !accepted { throw PeerFailure("AWS is checking other profiles. Try Check Access again in a moment.") }
+                    if manual && !accepted { throw PeerFailure("AWS is checking other profiles. Try again in a moment.") }
                     reply(["accepted": accepted])
                 case "aws.sync.digest": reply(["digest": try self.store.digest()])
                 case "aws.sync.export": reply(["bundle": try self.store.exportBundle()])
@@ -584,7 +584,7 @@ final class SharedAWSService {
                         guard let source = self.document.sources[id] else { throw PeerFailure("Sign in on this Mac to renew this AWS profile.") }
                         guard !self.isSigningIn(source.descriptor) else { throw PeerFailure("Complete or cancel this AWS sign-in before checking access.") }
                         if self.renewing.contains(id) { reply(["accepted": true]); return }
-                        guard self.jobs.count < 4 else { throw PeerFailure("AWS is checking other profiles. Try Check Access again in a moment.") }
+                        guard self.jobs.count < 4 else { throw PeerFailure("AWS is checking other profiles. Try again in a moment.") }
                         self.refresh(id, manual: true)
                     } else { self.refreshEligible(manual: true) }
                     reply(["accepted": true])
