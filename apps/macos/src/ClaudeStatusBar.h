@@ -18,6 +18,11 @@ NS_ASSUME_NONNULL_BEGIN
  didRequestRemoveProfile:(ClaudeProfile *)profile;
 - (void)claudeStatusBarDidRequestUsagePanel:(ClaudeStatusBar *)statusBar;
 - (void)claudeStatusBarDidRequestAWSAccounts:(ClaudeStatusBar *)statusBar;
+// A sign-in action chosen from the AWS footer menu: aws.signIn.start or
+// aws.signIn.cancel, with the payload to send unchanged.
+- (void)claudeStatusBar:(ClaudeStatusBar *)statusBar
+ didRequestAWSOperation:(NSString *)operation
+                payload:(NSDictionary *)payload;
 - (void)claudeStatusBar:(ClaudeStatusBar *)statusBar didRequestSharedSignIn:(nullable ClaudeProfile *)profile;
 - (void)claudeStatusBarDidRequestAccountSync:(ClaudeStatusBar *)statusBar;
 
@@ -34,6 +39,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) BOOL peerMode;
 @property(nonatomic, copy) NSString *accountWorkstationName;
 @property(nonatomic, copy, nullable) void (^peerRefreshHandler)(void);
+// YES when this tab runs on This Mac, so the footer may start a browser
+// sign-in. A tab on another Mac shows sign-in state without actions.
+@property(nonatomic) BOOL awsSignInLocal;
 - (NSDictionary *)peerUsagePresentation;
 - (void)applyPeerState:(NSDictionary *)state;
 - (void)applyAWSStatus:(NSDictionary *)snapshot;

@@ -407,5 +407,7 @@ do {
     close(fds[0]); close(fds[1])
 }
 
+check(TDBAWSFooterPresentationTests.run(), "AWS footer presentation")
+
 print("Terminal surface regression checks: \(checks - failures)/\(checks) passed")
 exit(failures == 0 ? 0 : 1)
