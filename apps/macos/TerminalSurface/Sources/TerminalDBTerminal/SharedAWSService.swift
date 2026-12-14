@@ -345,7 +345,12 @@ final class SharedAWSService {
     // Last reported state per sign-in, to notice a sign-in made elsewhere.
     private var signInStates: [String: String] = [:]
     private var directoryRequests: [UUID: SharedAWSDirectoryRequest] = [:]
+    private var tokenRefreshes: Set<UUID> = []
+    // Automatic checks now running, by profile. A sign-in the user starts
+    // may cancel one to take its place.
+    private var automaticChecks: [String: UUID] = [:]
     private static let maximumAutomaticChecks = 2
+    private static let maximumJobs = 4
     static let accessRecheckInterval: Double = 3600
     private static let maximumLocalSources = 16
     private static let maximumSessionRecords = 256
@@ -645,6 +650,7 @@ final class SharedAWSService {
                     guard try self.configuration.discover().count < AWSProfileConfiguration.maximumProfiles else {
                         throw PeerFailure("This Mac supports up to 128 AWS profiles. Delete some before adding more.")
                     }
+                    self.makeRoomForSignIn()
                     guard self.jobs.count < 4 else { throw PeerFailure("AWS is renewing other profiles. Try again in a moment.") }
                     self.signInRenewalGeneration &+= 1
                     let executable = try SharedAWSCLI.executable(root: self.root)
@@ -678,17 +684,16 @@ final class SharedAWSService {
                     guard let id = payload["id"] as? String, Self.validID(id) else { throw PeerFailure("Choose an AWS SSO sign-in.") }
                     guard let session = try self.ssoSignIn(id) else { throw PeerFailure("This sign-in is no longer in your AWS configuration.") }
                     guard self.signInSessionKey != id else { reply(["error": "Finish signing in, then list your accounts again.", "code": "signInRequired"]); return }
-                    guard self.directoryRequests.count < 2 else { reply(["error": "AWS is already listing accounts. Try again in a moment.", "code": "failed"]); return }
+                    guard self.directoryRequests.count + self.tokenRefreshes.count < 2 else { reply(["error": "AWS is already listing accounts. Try again in a moment.", "code": "failed"]); return }
                     let configured = try self.configuration.configuredProfiles()
                     let existing: [[String: Any]] = configured.compactMap { item in
                         guard let descriptor = item.descriptor, descriptor.kind == "sso", (try? self.sessionKey(for: descriptor)) == id else { return nil }
                         return ["accountId": descriptor.accountID, "roleName": descriptor.roleName, "profileName": item.name]
                     }
-                    let members = (self.sessionGroups(try self.localProfiles())[id] ?? []).filter { member in configured.contains { $0.descriptor == member } }
-                    self.listDirectory(session, key: id, refreshWith: members.first) { result in
+                    self.listDirectory(session, key: id) { result in
                         switch result {
                         case .success(let listing):
-                            reply(["accounts": listing.accounts.map { ["accountId": $0.id, "accountName": $0.name, "email": $0.email, "roles": $0.roles] },
+                            reply(["accounts": listing.accounts.map { ["accountId": $0.id, "accountName": $0.name, "email": $0.email, "roles": $0.roles, "rolesIncomplete": $0.rolesIncomplete] },
                                    "existing": existing, "truncated": listing.truncated])
                         case .failure(.signInRequired): reply(["error": "Sign in to list your accounts and roles.", "code": "signInRequired"])
                         case .failure(.network): reply(["error": "AWS could not be reached. Check your connection and try again.", "code": "network"])
@@ -835,6 +840,7 @@ final class SharedAWSService {
             }
         }
         let renewalGeneration = try fenceSignIn(profileID: profile.id, sessionKey: sessionKey)
+        makeRoomForSignIn()
         guard jobs.count < 4 else { throw PeerFailure("AWS is renewing other profiles. Try Sign In again in a moment.") }
         // New enrollment remains explicit and happens only after
         // authentication succeeds, never from a sibling profile.
@@ -860,6 +866,7 @@ final class SharedAWSService {
             guard member != nil else { throw PeerFailure("Add a profile to this sign-in before restarting its session.") }
         }
         let renewalGeneration = try fenceSignIn(profileID: nil, sessionKey: sessionKey)
+        makeRoomForSignIn()
         guard jobs.count < 4 else { throw PeerFailure("AWS is renewing other profiles. Try Sign In again in a moment.") }
         let config = try member.map { try configuration.prepareBackingConfig($0) } ?? configuration.prepareSessionBackingConfig(session)
         let executable = try SharedAWSCLI.executable(root: root)
@@ -1263,13 +1270,17 @@ final class SharedAWSService {
         }
         var files: [URL] = []
         var result: [SharedAWSSignIn] = []
+        var lengthened = false
         for key in Set(groups.keys).union(named.keys) {
             let profiles = groups[key] ?? []
             guard let session = named[key] ?? profiles.first.flatMap({ configuration.sessionReference(for: $0) }) else { continue }
             let ids = Array(Set(profiles.map(\.id))).sorted()
             let cache = configuration.ssoSessionCacheStatus(for: session)
             files.append(configuration.ssoSessionCacheFile(for: session))
-            let record = document.sessions?[key] ?? SharedAWSSessionRecord()
+            var record = document.sessions?[key] ?? SharedAWSSessionRecord()
+            if signInSessionKey != key, let longer = outlived(record, evidence: cache.readable && cache.accessTokenCurrent ? cache.modifiedAt : nil) {
+                record = longer; setSession(key, record); lengthened = true
+            }
             let state: String
             if signInSessionKey == key { state = "signingIn" }
             else if !cache.present || confirmedEnded(key, profileIDs: Set(ids)) { state = "signedOut" }
@@ -1298,7 +1309,10 @@ final class SharedAWSService {
         for profile in local where profile.kind == "login" && seen.insert(profile.id).inserted {
             let cache = configuration.loginCacheStatus(for: profile)
             if let file = configuration.loginCacheFile(for: profile) { files.append(file) }
-            let record = loginRecord(profile.id)
+            var record = loginRecord(profile.id)
+            if signInProfile != profile.id, let longer = outlived(record, evidence: cache.readable && cache.refreshable && cache.credentialsCurrent ? cache.modifiedAt : nil) {
+                record = longer; setSession(profile.id, record); lengthened = true
+            }
             let state: String
             if signInProfile == profile.id { state = "signingIn" }
             else if !cache.present || confirmedEnded(profile.id, profileIDs: [profile.id]) { state = "signedOut" }
@@ -1319,12 +1333,35 @@ final class SharedAWSService {
             if let ended = record.endedAt { entry["endedAt"] = ended }
             result.append(SharedAWSSignIn(id: profile.id, kind: "console", state: state, profiles: local.filter { $0.id == profile.id }, entry: entry))
         }
+        // A console-login profile being added has no profile yet. Its browser
+        // sign-in is listed so every window can show and cancel it.
+        if let pendingLogin, let signInProfile, !result.contains(where: { $0.id == signInProfile }) {
+            let entry: [String: Any] = ["id": signInProfile, "kind": "console", "name": pendingLogin.name, "detail": "", "startURL": "", "region": "",
+                                        "profileIds": [String](), "state": "signingIn", "endIsEstimate": true,
+                                        "duration": SharedAWSSessionRecord.consoleDefaultDuration, "durationSource": "default",
+                                        "canRestart": false, "canConfigure": false, "editable": false, "start": [String: Any]()]
+            result.append(SharedAWSSignIn(id: signInProfile, kind: "console", state: "signingIn", profiles: [], entry: entry))
+        }
+        if lengthened { try? save() }
         statusWatchQueue.async { [weak self] in self?.watchedCacheFiles = files.sorted { $0.path < $1.path } }
         func title(_ item: SharedAWSSignIn) -> String {
             let name = item.entry["name"] as? String ?? ""
             return (name.isEmpty ? item.entry["detail"] as? String ?? "" : name).lowercased()
         }
         return result.sorted { title($0) == title($1) ? $0.id < $1.id : title($0) < title($1) }
+    }
+    // AWS CLI can only renew a session's token while the session is alive.
+    // A current token written after the estimated end therefore proves the
+    // session outlived the estimate, which grows to cover that moment in
+    // whole 15 minute steps. A length the user chose is never replaced.
+    private func outlived(_ record: SharedAWSSessionRecord, evidence: Double?) -> SharedAWSSessionRecord? {
+        guard let start = record.signedInAt, !record.ended, record.durationSource != "custom",
+              let evidence, evidence.isFinite, evidence > start + record.duration else { return nil }
+        let step = SharedAWSSessionRecord.minimumDuration
+        var longer = record
+        longer.duration = min(SharedAWSSessionRecord.maximumDuration, (floor((evidence - start) / step) + 1) * step)
+        longer.durationSource = "learned"
+        return longer
     }
     // The older per-session view of the same sign-ins, kept for viewers that
     // predate `signIns`. It lists only SSO sessions that have profiles.
@@ -1401,11 +1438,12 @@ final class SharedAWSService {
         guard !accessCheckQueue.isEmpty else { return }
         queue.async { [weak self] in self?.drainAccessChecks() }
     }
-    // Runs queued checks in bounded batches, leaving CLI job slots free for
-    // a sign-in or an explicit action.
+    // Runs queued checks in bounded batches. One CLI job slot always stays
+    // free for a sign-in the user starts.
     private func drainAccessChecks() {
-        guard !accessCheckQueue.isEmpty, accessChecksRunning < Self.maximumAutomaticChecks, jobs.count < 4 else {
-            if !accessCheckQueue.isEmpty, accessChecksRunning == 0, !accessCheckRetryScheduled {
+        func available() -> Bool { accessChecksRunning < Self.maximumAutomaticChecks && jobs.count < Self.maximumJobs - 1 }
+        guard !accessCheckQueue.isEmpty, available() else {
+            if !accessCheckQueue.isEmpty, !accessCheckRetryScheduled {
                 accessCheckRetryScheduled = true
                 queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                     self?.accessCheckRetryScheduled = false; self?.drainAccessChecks()
@@ -1414,19 +1452,36 @@ final class SharedAWSService {
             return
         }
         let targets = automaticCheckTargets()
-        while !accessCheckQueue.isEmpty, accessChecksRunning < Self.maximumAutomaticChecks, jobs.count < 4 {
+        while !accessCheckQueue.isEmpty, available() {
             let next = accessCheckQueue.removeFirst()
             guard let profile = targets[next.id], !renewing.contains(next.id), !isSigningIn(profile) else { continue }
+            let token = UUID()
+            automaticChecks[next.id] = token
             accessChecksRunning += 1
+            let id = next.id
             let finished: () -> Void = { [weak self] in
                 self?.queue.async {
-                    guard let self else { return }
+                    // A check that a sign-in took the place of was already counted out.
+                    guard let self, self.automaticChecks[id] == token else { return }
+                    self.automaticChecks.removeValue(forKey: id)
                     self.accessChecksRunning -= 1; self.drainAccessChecks()
                 }
             }
             if document.sources[next.id] != nil { refresh(next.id, manual: true, completion: finished) }
             else if !checkLocal(profile, manual: next.force, completion: finished) { finished() }
         }
+    }
+    // A sign-in the user starts never waits behind automatic checks: when
+    // every job slot is taken, running automatic checks are cancelled and
+    // queued again for later.
+    private func makeRoomForSignIn() {
+        for id in automaticChecks.keys.sorted() where jobs.count >= Self.maximumJobs {
+            cancelRefresh(id)
+            automaticChecks.removeValue(forKey: id)
+            accessChecksRunning -= 1
+            if !accessCheckQueue.contains(where: { $0.id == id }) { accessCheckQueue.append((id, true)) }
+        }
+        if !accessCheckQueue.isEmpty { queue.async { [weak self] in self?.drainAccessChecks() } }
     }
     // While a sign-in is signed in, each of its profiles is checked again
     // once its last check is an hour old. A failed check that may recover on
@@ -1439,9 +1494,10 @@ final class SharedAWSService {
             guard let check = sourceChecks[id] else { due.append(id); continue }
             guard check.state != .checking else { continue }
             let interval: Double
+            // Hourly, whatever the credentials' own expiry: console-login
+            // credentials last 15 minutes and are renewed by AWS CLI on use.
             switch check.state {
             case .networkUnavailable, .checkFailed: interval = 300
-            case .ready: interval = check.expiresAt.map { $0 - now < 120 } == true ? 60 : Self.accessRecheckInterval
             default: interval = Self.accessRecheckInterval
             }
             if now < check.checkedAt || now - check.checkedAt >= interval { due.append(id) }
@@ -1452,6 +1508,14 @@ final class SharedAWSService {
     // Runs the periodic pass as the timer would at `now`. For the fixture
     // flows below, which cannot wait an hour.
     fileprivate func runAccessCheckPass(now: Double) { queue.sync { checkSignedInProfiles(now: now) } }
+    // Moves a sign-in's recorded start into the past, for the same reason.
+    fileprivate func ageSignInForTesting(_ id: String, by seconds: Double) {
+        queue.sync {
+            guard var record = document.sessions?[id], let start = record.signedInAt else { return }
+            record.signedInAt = start - seconds
+            setSession(id, record); try? save()
+        }
+    }
 
     // MARK: Profile and sign-in management
 
@@ -1513,7 +1577,37 @@ final class SharedAWSService {
         if document.sessions?.isEmpty == true { document.sessions = nil }
         try? save()
     }
-    private static let restoreFailure = "Sharing from this Mac has stopped, but a managed profile name could not be restored safely. Your configuration changes were kept. Review that profile, then try again."
+    private static let restoreFailure = "A managed profile name for a shared profile could not be restored safely, so nothing was changed. Use Remove from This Mac on that profile, then try again."
+
+    // An edit that makes shared profiles mean something else stops their
+    // sharing, as Remove from This Mac does. The edit is first validated
+    // without writing, so an edit that cannot succeed (a name in use, a
+    // layout that cannot be edited, a configuration that changed) leaves
+    // sharing untouched. If the write still fails afterwards, the sharing
+    // that was stopped is started again.
+    private func stoppingSharing(of ids: [String], validate: () throws -> Void, edit: () throws -> Void) throws {
+        try validate()
+        var stopped: [SharedAWSLocalSource] = []
+        do {
+            for id in ids {
+                guard let source = document.sources[id] else { continue }
+                stopped.append(source)
+                guard try removeAccess(source.descriptor) else { throw PeerFailure(Self.restoreFailure) }
+            }
+            try edit()
+        } catch {
+            for var source in stopped {
+                source.lastAttempt = 0; source.lastExpiry = 0; source.failed = false
+                document.sources[source.descriptor.id] = source
+            }
+            if !stopped.isEmpty {
+                try? save()
+                let renew = stopped.map { $0.descriptor.id }, generation = signInRenewalGeneration
+                queue.async { [weak self] in self?.refreshSignedInSources(renew, generation: generation) }
+            }
+            throw error
+        }
+    }
 
     private func editSignIn(_ id: String, to session: AWSSSOSessionReference, key: String) throws {
         guard let current = try ssoSignIn(id) else { throw PeerFailure("This sign-in is no longer in your AWS configuration.") }
@@ -1522,16 +1616,13 @@ final class SharedAWSService {
             throw PeerFailure("Some profiles of this sign-in use shared access managed by TerminalDB. Remove them from this Mac before editing the sign-in.")
         }
         let repointed = current.startURL != session.startURL || current.region != session.region
-        if repointed {
-            // A different portal means different accounts. What this Mac
-            // shared from the old one stops first, as Remove from This Mac does.
-            for member in members where document.sources[member.id] != nil {
-                guard let source = document.sources[member.id]?.descriptor else { continue }
-                guard try removeAccess(source) else { throw PeerFailure(Self.restoreFailure) }
-            }
+        func write(commit: Bool) throws {
+            if current.name.isEmpty { try configuration.convertLegacySSO(startURL: current.startURL, region: current.region, to: session, commit: commit) }
+            else { try configuration.updateSSOSession(named: current.name, to: session, commit: commit) }
         }
-        if current.name.isEmpty { try configuration.convertLegacySSO(startURL: current.startURL, region: current.region, to: session) }
-        else { try configuration.updateSSOSession(named: current.name, to: session) }
+        // A different portal means different accounts, so what this Mac
+        // shared from the old one stops.
+        try stoppingSharing(of: repointed ? Array(Set(members.map(\.id))).sorted() : [], validate: { try write(commit: false) }, edit: { try write(commit: true) })
         if !repointed { configuration.moveSSOSessionCache(from: current, to: session) }
         if key != id, let record = document.sessions?[id] {
             document.sessions?.removeValue(forKey: id)
@@ -1557,19 +1648,19 @@ final class SharedAWSService {
         if let unmanaged = users.first(where: { $0.descriptor == nil }) {
             throw PeerFailure("The profile \(unmanaged.name) uses this sign-in with settings TerminalDB does not manage. Remove it from your AWS configuration file first.")
         }
-        var names = users.map(\.name)
+        let names = users.map(\.name)
         let ids = Set(users.compactMap { $0.descriptor?.id } + managed.map { $0.descriptor.id })
         // A profile keeps its sharing only while another name for the same
         // account and role stays in the configuration.
-        for id in ids where document.sources[id] != nil {
-            guard !configured.contains(where: { $0.descriptor?.id == id && !names.contains($0.name) }), let source = document.sources[id]?.descriptor else { continue }
-            guard try removeAccess(source) else { throw PeerFailure(Self.restoreFailure) }
-        }
-        for installation in try configuration.installations() where managed.contains(where: { $0.targetName == installation.targetName }) {
-            try configuration.restore(installation)
-        }
-        names += managed.map(\.targetName)
-        try configuration.remove(profiles: names, ssoSession: session.name.isEmpty ? nil : session.name)
+        let stopping = ids.filter { id in !configured.contains(where: { $0.descriptor?.id == id && !names.contains($0.name) }) }.sorted()
+        try stoppingSharing(of: stopping, validate: {
+            try configuration.remove(profiles: names, ssoSession: managed.isEmpty && !session.name.isEmpty ? session.name : nil, commit: false)
+        }, edit: {
+            for installation in try configuration.installations() where managed.contains(where: { $0.targetName == installation.targetName }) {
+                try configuration.restore(installation)
+            }
+            try configuration.remove(profiles: names + managed.map(\.targetName), ssoSession: session.name.isEmpty ? nil : session.name)
+        })
         document.sessions?.removeValue(forKey: id)
         signInStates.removeValue(forKey: id)
         forget(ids)
@@ -1585,13 +1676,15 @@ final class SharedAWSService {
         }
         let changesIdentity = (changes["accountId"].map { $0 != current.accountID } ?? false) || (changes["roleName"].map { $0 != current.roleName } ?? false)
         let alias = configured.contains { $0.name != name && $0.descriptor?.id == id }
-        if changesIdentity, !alias, let source = document.sources[id]?.descriptor {
-            // The profile is about to mean a different account or role, so
-            // what it shared stops first, as Remove from This Mac does.
-            guard try removeAccess(source) else { throw PeerFailure(Self.restoreFailure) }
+        func write(commit: Bool) throws -> AWSProfileDescriptor {
+            try configuration.updateProfile(name: name, expectedID: id, newName: changes["name"], region: changes["region"]?.lowercased(),
+                                            accountID: changes["accountId"], roleName: changes["roleName"], commit: commit)
         }
-        let updated = try configuration.updateProfile(name: name, expectedID: id, newName: changes["name"], region: changes["region"]?.lowercased(),
-                                                      accountID: changes["accountId"], roleName: changes["roleName"])
+        // A profile that comes to mean a different account or role stops
+        // sharing what it shared before.
+        var written: AWSProfileDescriptor?
+        try stoppingSharing(of: changesIdentity && !alias ? [id] : [], validate: { _ = try write(commit: false) }, edit: { written = try write(commit: true) })
+        guard let updated = written else { throw PeerFailure("This profile changed in your AWS configuration. Review it and try again.") }
         forget([id])
         resyncSources()
         enqueueAccessChecks([updated.id], force: true)
@@ -1603,12 +1696,14 @@ final class SharedAWSService {
             throw PeerFailure("This profile changed in your AWS configuration. Review it and try again.")
         }
         let alias = configured.contains { $0.name != name && $0.descriptor?.id == id }
-        if !alias, let source = document.sources[id]?.descriptor {
-            guard try removeAccess(source) else { throw PeerFailure(Self.restoreFailure) }
-        } else if let managed { try configuration.restore(managed) }
-        // A restored mapping leaves the profile it replaced, which is the
-        // profile being deleted.
-        if try configuration.configuredProfiles().contains(where: { $0.name == name }) { try configuration.remove(profiles: [name]) }
+        try stoppingSharing(of: alias ? [] : [id], validate: {
+            if managed == nil { try configuration.remove(profiles: [name], commit: false) }
+        }, edit: {
+            if let managed, try configuration.installations().contains(where: { $0.targetName == managed.targetName }) { try configuration.restore(managed) }
+            // A restored mapping leaves the profile it replaced, which is the
+            // profile being deleted.
+            if try configuration.configuredProfiles().contains(where: { $0.name == name }) { try configuration.remove(profiles: [name]) }
+        })
         forget([id])
         resyncSources()
     }
@@ -1616,28 +1711,28 @@ final class SharedAWSService {
     // MARK: Accounts and roles of a sign-in
 
     // Lists what the signed-in user can access. When the cached access token
-    // has expired, AWS CLI gets one chance to refresh it the way an access
-    // check does. The token itself stays inside the portal requests.
-    private func listDirectory(_ session: AWSSSOSessionReference, key: String, refreshWith member: AWSProfileDescriptor?,
+    // has expired, it is renewed first with the session's refresh token, the
+    // way AWS CLI renews it. (Asking AWS CLI to do it by exporting a profile's
+    // credentials does not work: with role credentials cached, the CLI
+    // answers from that cache and never touches the SSO token.) Token values
+    // stay inside AWSProfileConfiguration and the requests to AWS.
+    private func listDirectory(_ session: AWSSSOSessionReference, key: String, refreshed: Bool = false,
                                completion: @escaping (Result<SharedAWSDirectoryRequest.Listing, SharedAWSDirectoryRequest.Failure>) -> Void) {
         let cache = configuration.ssoSessionCacheStatus(for: session, now: Date().addingTimeInterval(60))
         guard cache.readable, cache.accessTokenCurrent else {
-            guard let member, cache.readable, cache.hasRefreshToken, jobs.count < 4, !renewing.contains(member.id), !isSigningIn(member),
-                  let config = try? configuration.prepareBackingConfig(member), let executable = try? SharedAWSCLI.executable(root: root),
-                  let environment = try? SharedAWSCLI.environment(root: root, config: config) else { completion(.failure(.signInRequired)); return }
-            let job = "directory:" + key
-            guard jobs[job] == nil else { completion(.failure(.failed)); return }
-            let command = SharedAWSCommand(queue: queue); jobs[job] = command
-            do {
-                // The exported credentials are discarded unread.
-                try command.start(executable: executable,
-                                  arguments: ["configure", "export-credentials", "--profile", member.name, "--format", "process", "--no-cli-pager", "--cli-connect-timeout", "5", "--cli-read-timeout", "10"],
-                                  environment: environment, timeout: 25, capture: false) { [weak self, weak command] _ in
-                    guard let self, let command, self.jobs[job] === command else { completion(.failure(.failed)); return }
-                    self.jobs.removeValue(forKey: job)
-                    self.listDirectory(session, key: key, refreshWith: nil, completion: completion)
+            guard !refreshed, cache.readable, cache.hasRefreshToken else { completion(.failure(.signInRequired)); return }
+            let token = UUID()
+            tokenRefreshes.insert(token)
+            SharedAWSTokenRefresh.run(configuration: configuration, session: session, queue: queue) { [weak self] outcome in
+                guard let self else { return }
+                self.tokenRefreshes.remove(token)
+                switch outcome {
+                case .refreshed: self.notify(); self.listDirectory(session, key: key, refreshed: true, completion: completion)
+                case .signInRequired: completion(.failure(.signInRequired))
+                case .network: completion(.failure(.network))
+                case .failed: completion(.failure(.failed))
                 }
-            } catch { jobs.removeValue(forKey: job); completion(.failure(.signInRequired)) }
+            }
             return
         }
         let configuration = self.configuration
@@ -3258,7 +3353,7 @@ enum SharedAWSServiceTests {
         func same(_ value: Any?, _ expected: [String: Any]) -> Bool { (value as? [String: Any]).map { NSDictionary(dictionary: $0).isEqual(to: expected) } ?? false }
         func secretFree(_ value: [String: Any]) throws -> Bool {
             let text = String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
-            return !["tdb-test-sso-token", "tdb-test-refresh", "tdb-test-login", "accessToken", "refreshToken", "dpopKey", "idToken", "tdb-test-secret", "tdb-test-session", "tdb-test-static"].contains { text.contains($0) }
+            return !["tdb-test-sso-token", "tdb-test-refresh", "tdb-test-login", "accessToken", "refreshToken", "dpopKey", "idToken", "tdb-test-secret", "tdb-test-session", "tdb-test-static", "tdb-test-client", "tdb-test-expired", "clientSecret"].contains { text.contains($0) }
         }
         let callPath = root.appendingPathComponent("fixture-calls.jsonl")
         func calls() -> [[String: Any]] {
@@ -3363,6 +3458,13 @@ enum SharedAWSServiceTests {
         service.runAccessCheckPass(now: Date().timeIntervalSince1970 + 300)
         settle()
         try check(exports("alpha") == 1 && checkedAt(try request("aws.catalog"), alpha) == firstCheck)
+        // Credentials that are about to expire, or have (the fixture's last
+        // 10 minutes, a console login's 15), do not bring the check forward.
+        for later in [500.0, 590, 900, 3500] {
+            service.runAccessCheckPass(now: Date().timeIntervalSince1970 + later)
+        }
+        settle()
+        try check(exports("alpha") == 1 && checkedAt(try request("aws.catalog"), alpha) == firstCheck)
         service.runAccessCheckPass(now: Date().timeIntervalSince1970 + SharedAWSService.accessRecheckInterval + 1)
         let rechecked = try waitFor { state($0, alpha) == "ready" && (checkedAt($0, alpha) ?? 0) > firstCheck }
         try check(exports("alpha") == 2 && exports("legacy") == 0 && exports("web") == 0)
@@ -3374,9 +3476,14 @@ enum SharedAWSServiceTests {
         func cacheFile(_ key: String) -> URL {
             ssoCache.appendingPathComponent(Insecure.SHA1.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined() + ".json")
         }
-        func writeToken(_ key: String, url: String, expires: Double = 3600) throws {
-            let value: [String: Any] = ["accessToken": "tdb-test-sso-token", "refreshToken": "tdb-test-refresh-token", "startUrl": url,
-                                        "region": "us-east-1", "expiresAt": ISO8601DateFormatter().string(from: Date().addingTimeInterval(expires))]
+        func writeToken(_ key: String, url: String, expires: Double = 3600, access: String = "tdb-test-sso-token",
+                        refresh: String = "tdb-test-refresh-token", region: String = "us-east-1", registered: Bool = false) throws {
+            var value: [String: Any] = ["accessToken": access, "refreshToken": refresh, "startUrl": url,
+                                        "region": region, "expiresAt": ISO8601DateFormatter().string(from: Date().addingTimeInterval(expires))]
+            if registered {
+                value["clientId"] = "tdb-test-client"; value["clientSecret"] = "tdb-test-client-secret"
+                value["registrationExpiresAt"] = ISO8601DateFormatter().string(from: Date().addingTimeInterval(86_400))
+            }
             try JSONSerialization.data(withJSONObject: value).write(to: cacheFile(key))
             try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cacheFile(key).path)
         }
@@ -3493,6 +3600,50 @@ enum SharedAWSServiceTests {
         let webAgain = try signInWeb()
         try check(webAgain["duration"] as? Double == 43_200 && webAgain["durationSource"] as? String == "default" && (try secretFree(try request("aws.catalog"))) && (try text()) == original)
 
+        // A sign-in that AWS CLI could still renew after its estimated end
+        // has outlived the estimate, which grows in whole 15 minute steps.
+        func writeTime(_ url: URL) -> Double { ((try? files.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0 }
+        func grown(_ start: Double, _ evidence: Double) -> Double { (floor((evidence - start) / 900) + 1) * 900 }
+        service.ageSignInForTesting(web, by: 50_000)
+        let outlivedWeb = signIn(try request("aws.catalog"), "web")
+        let agedWebStart = outlivedWeb["signedInAt"] as? Double ?? 0
+        try check(abs(agedWebStart - ((webAgain["signedInAt"] as? Double ?? 0) - 50_000)) < 0.01 && outlivedWeb["state"] as? String == "signedIn" && outlivedWeb["endedAt"] == nil)
+        try check(outlivedWeb["duration"] as? Double == grown(agedWebStart, writeTime(loginCache)) && outlivedWeb["duration"] as? Double == 50_400 && outlivedWeb["durationSource"] as? String == "learned")
+        try check(outlivedWeb["expectedEnd"] as? Double == agedWebStart + 50_400 && agedWebStart + 50_400 > Date().timeIntervalSince1970)
+        // A length the user chose is never replaced: the sign-in simply
+        // stays signed in past it.
+        let outlivedCustom = signIn(try request("aws.session.configure", ["ssoSessionId": web, "duration": 7200]), "web")
+        try check(outlivedCustom["duration"] as? Double == 7200 && outlivedCustom["durationSource"] as? String == "custom" && outlivedCustom["state"] as? String == "signedIn")
+        try check(outlivedCustom["expectedEnd"] as? Double == agedWebStart + 7200 && signIn(try request("aws.catalog"), "web")["duration"] as? Double == 7200)
+        // Back on automatic, the same evidence counts again.
+        let outlivedAutomatic = signIn(try request("aws.session.configure", ["ssoSessionId": web]), "web")
+        try check(outlivedAutomatic["duration"] as? Double == 50_400 && outlivedAutomatic["durationSource"] as? String == "learned")
+        // Nothing is learned from a sign-in that has not passed its estimate.
+        service.ageSignInForTesting(web, by: -50_000)
+        let unagedWeb = signIn(try request("aws.session.configure", ["ssoSessionId": web]), "web")
+        try check(unagedWeb["duration"] as? Double == 43_200 && unagedWeb["durationSource"] as? String == "default" && unagedWeb["signedInAt"] as? Double == webAgain["signedInAt"] as? Double)
+        // The same for an SSO session, from its token cache. An expired
+        // token proves nothing, whenever its file was written.
+        let teamTimed = signIn(try request("aws.catalog"), "team")
+        let teamLength = teamTimed["duration"] as? Double ?? 0, teamStarted = teamTimed["signedInAt"] as? Double ?? 0
+        try check(teamLength >= 900 && teamStarted > 0 && teamTimed["durationSource"] as? String != "custom")
+        try writeToken("team", url: "https://example.awsapps.com/start", expires: -60)
+        service.ageSignInForTesting(teamID, by: teamLength + 2000)
+        let teamStale = signIn(try request("aws.catalog"), "team")
+        try check(teamStale["duration"] as? Double == teamLength && teamStale["durationSource"] as? String == teamTimed["durationSource"] as? String && teamStale["state"] as? String == "signedIn")
+        try check(abs((teamStale["signedInAt"] as? Double ?? 0) - (teamStarted - teamLength - 2000)) < 0.01)
+        try writeToken("team", url: "https://example.awsapps.com/start")
+        let teamOutlived = signIn(try request("aws.catalog"), "team")
+        let agedTeamStart = teamStale["signedInAt"] as? Double ?? 0
+        try check(teamOutlived["duration"] as? Double == grown(agedTeamStart, writeTime(cacheFile("team"))) && (teamOutlived["duration"] as? Double ?? 0) > teamLength + 1000)
+        try check(teamOutlived["durationSource"] as? String == "learned" && teamOutlived["state"] as? String == "signedIn" && (teamOutlived["expectedEnd"] as? Double ?? 0) > Date().timeIntervalSince1970)
+        // The longest length AWS allows bounds it.
+        service.ageSignInForTesting(teamID, by: 8_000_000)
+        try check(signIn(try request("aws.catalog"), "team")["duration"] as? Double == SharedAWSSessionRecord.maximumDuration)
+        service.ageSignInForTesting(teamID, by: -(8_000_000 + teamLength + 2000))
+        let teamRestored = signIn(try request("aws.session.configure", ["ssoSessionId": teamID]), "team")
+        try check(teamRestored["duration"] as? Double == SharedAWSSessionRecord.defaultDuration && teamRestored["durationSource"] as? String == "default" && abs((teamRestored["signedInAt"] as? Double ?? 0) - teamStarted) < 0.01)
+
         // Accounts and roles of a sign-in, from a loopback stand-in for the
         // access portal that accepts only the fixture's cached token.
         let portalScript = root.appendingPathComponent("portal.py")
@@ -3505,6 +3656,15 @@ enum SharedAWSServiceTests {
             def reply(self,code,value):
                 body=json.dumps(value).encode()
                 self.send_response(code); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
+            def do_POST(self):
+                try: body=json.loads(self.rfile.read(int(self.headers.get('Content-Length','0'))))
+                except Exception: body={}
+                known=body.get('refreshToken')=='tdb-test-refresh-token' and body.get('clientId')=='tdb-test-client' and body.get('clientSecret')=='tdb-test-client-secret'
+                with (root/'portal-calls.jsonl').open('a') as output:
+                    output.write(json.dumps({'path':self.path,'grant':body.get('grantType'),'known':known,'fields':sorted(body.keys())})+'\\n')
+                if self.path!='/token' or body.get('grantType')!='refresh_token': return self.reply(400,{'error':'invalid_request'})
+                if not known: return self.reply(400,{'error':'invalid_grant','error_description':'synthetic refusal'})
+                self.reply(200,{'accessToken':'tdb-test-sso-token','expiresIn':3600,'refreshToken':'tdb-test-refresh-token','tokenType':'Bearer'})
             def do_GET(self):
                 url=urllib.parse.urlparse(self.path); query=dict(urllib.parse.parse_qsl(url.query))
                 authorized=self.headers.get('x-amz-sso_bearer_token')=='tdb-test-sso-token'
@@ -3516,6 +3676,8 @@ enum SharedAWSServiceTests {
                     if query['next_token']!='page two+more': return self.reply(400,{})
                     return self.reply(200,{'accountList':[{'accountId':'123456789012','accountName':'Development','emailAddress':'development@example.invalid'}]})
                 if url.path=='/assignment/roles':
+                    if (root/'throttle-roles').exists() and query.get('account_id')=='222222222222':
+                        self.send_response(429); self.send_header('Retry-After','0'); self.send_header('Content-Length','0'); self.end_headers(); return
                     roles={'123456789012':['ReadOnly','Developer'],'222222222222':['Audit']}.get(query.get('account_id'),[])
                     return self.reply(200,{'roleList':[{'roleName':role,'accountId':query.get('account_id')} for role in roles]})
                 self.reply(404,{})
@@ -3537,8 +3699,8 @@ enum SharedAWSServiceTests {
         try Data(("http://127.0.0.1:" + (try String(contentsOf: root.appendingPathComponent("portal-port"), encoding: .utf8))).utf8).write(to: endpoint)
         let directory = try request("aws.sso.directory", ["id": teamID])
         let expectedAccounts: [[String: Any]] = [
-            ["accountId": "123456789012", "accountName": "Development", "email": "development@example.invalid", "roles": ["Developer", "ReadOnly"]],
-            ["accountId": "222222222222", "accountName": "Staging", "email": "staging@example.invalid", "roles": ["Audit"]]]
+            ["accountId": "123456789012", "accountName": "Development", "email": "development@example.invalid", "roles": ["Developer", "ReadOnly"], "rolesIncomplete": false],
+            ["accountId": "222222222222", "accountName": "Staging", "email": "staging@example.invalid", "roles": ["Audit"], "rolesIncomplete": false]]
         try check(NSArray(array: directory["accounts"] as? [[String: Any]] ?? []).isEqual(to: expectedAccounts))
         try check(NSArray(array: directory["existing"] as? [[String: Any]] ?? []).isEqual(to: [["accountId": "123456789012", "roleName": "ReadOnly", "profileName": "alpha"]]))
         try check(directory["truncated"] as? Bool == false && directory["error"] == nil && Set(directory.keys) == ["accounts", "existing", "truncated"])
@@ -3555,17 +3717,50 @@ enum SharedAWSServiceTests {
         try check(NSArray(array: legacyListing["existing"] as? [[String: Any]] ?? []).isEqual(to: [["accountId": "123456789012", "roleName": "Legacy", "profileName": "legacy"]]))
         try check(try request("aws.sso.directory", ["id": String(repeating: "0", count: 64)])["error"] != nil)
         try check(try request("aws.sso.directory", ["id": "team"])["error"] != nil)
-        // An expired access token gets one AWS CLI refresh through a profile
-        // of the sign-in before asking the user to sign in again.
-        try writeToken("team", url: "https://example.awsapps.com/start", expires: -60)
-        let exportsBeforeListing = exports("alpha")
-        try check(try request("aws.sso.directory", ["id": teamID])["code"] as? String == "signInRequired")
-        try check(exports("alpha") == exportsBeforeListing + 1)
-        try writeToken("team", url: "https://example.awsapps.com/start")
+        // AWS throttling one account's roles leaves the rest of the list,
+        // with that account marked.
+        try Data().write(to: root.appendingPathComponent("throttle-roles"))
+        let throttledListing = try request("aws.sso.directory", ["id": teamID])
+        try files.removeItem(at: root.appendingPathComponent("throttle-roles"))
+        var throttledAccounts = expectedAccounts
+        throttledAccounts[1]["roles"] = [String](); throttledAccounts[1]["rolesIncomplete"] = true
+        try check(throttledListing["error"] == nil && throttledListing["truncated"] as? Bool == true)
+        try check(NSArray(array: throttledListing["accounts"] as? [[String: Any]] ?? []).isEqual(to: throttledAccounts))
+        // An expired access token is renewed with the session's refresh
+        // token, as AWS CLI would, even though the fixture's AWS CLI holds
+        // usable role credentials and would never refresh it. A signed-in
+        // user is not sent back to the browser.
+        func portalLog() -> [[String: Any]] {
+            String(decoding: (try? Data(contentsOf: root.appendingPathComponent("portal-calls.jsonl"))) ?? Data(), as: UTF8.self).split(separator: "\n")
+                .compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }
+        }
+        try writeToken("team", url: "https://example.awsapps.com/start", expires: -60, access: "tdb-test-expired-token", registered: true)
+        let exportsBeforeListing = calls().count
+        let renewedListing = try request("aws.sso.directory", ["id": teamID])
+        try check(renewedListing["error"] == nil && NSArray(array: renewedListing["accounts"] as? [[String: Any]] ?? []).isEqual(to: expectedAccounts))
+        try check(calls().count == exportsBeforeListing && (try secretFree(renewedListing)))
+        let tokenCalls = portalLog().filter { $0["path"] as? String == "/token" }
+        try check(tokenCalls.count == 1 && tokenCalls[0]["known"] as? Bool == true && tokenCalls[0]["fields"] as? [String] == ["clientId", "clientSecret", "grantType", "refreshToken"])
+        let renewedCache = (try JSONSerialization.jsonObject(with: Data(contentsOf: cacheFile("team"))) as? [String: Any]) ?? [:]
+        try check(renewedCache["accessToken"] as? String == "tdb-test-sso-token" && renewedCache["clientId"] as? String == "tdb-test-client" && renewedCache["startUrl"] as? String == "https://example.awsapps.com/start")
+        try check((ISO8601DateFormatter().date(from: renewedCache["expiresAt"] as? String ?? "")?.timeIntervalSinceNow ?? 0) > 3000)
+        try check((try files.attributesOfItem(atPath: cacheFile("team").path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        try check(signIn(try request("aws.catalog"), "team")["state"] as? String == "signedIn")
+        // A sign-in with no profiles yet is renewed the same way.
+        try writeToken("empty", url: "https://empty.awsapps.com/start", expires: -60, access: "tdb-test-expired-token", region: "us-west-2", registered: true)
+        let emptyListing = try request("aws.sso.directory", ["id": emptyID])
+        try check((emptyListing["accounts"] as? [[String: Any]])?.count == 2 && (emptyListing["existing"] as? [[String: Any]])?.isEmpty == true)
+        // AWS refusing the refresh token means the session is over. Without
+        // a client registration there is nothing to renew with.
+        try writeToken("empty", url: "https://empty.awsapps.com/start", expires: -60, access: "tdb-test-expired-token", refresh: "tdb-test-refresh-revoked", region: "us-west-2", registered: true)
+        try check(try request("aws.sso.directory", ["id": emptyID])["code"] as? String == "signInRequired")
+        try check(portalLog().filter { $0["path"] as? String == "/token" }.last?["known"] as? Bool == false)
+        let tokenCallsBefore = portalLog().count
+        try writeToken("empty", url: "https://empty.awsapps.com/start", expires: -60, access: "tdb-test-expired-token", region: "us-west-2")
+        try check(try request("aws.sso.directory", ["id": emptyID])["code"] as? String == "signInRequired" && portalLog().count == tokenCallsBefore)
+        try check(!String(decoding: try Data(contentsOf: root.appendingPathComponent("portal-calls.jsonl")), as: UTF8.self).contains("tdb-test"))
         // A token the portal refuses also asks for a sign-in.
-        try writeToken("empty", url: "https://empty.awsapps.com/start")
-        let refused = try String(contentsOf: cacheFile("empty"), encoding: .utf8).replacingOccurrences(of: "tdb-test-sso-token", with: "tdb-test-sso-token-revoked").replacingOccurrences(of: "us-east-1", with: "us-west-2")
-        try Data(refused.utf8).write(to: cacheFile("empty"))
+        try writeToken("empty", url: "https://empty.awsapps.com/start", access: "tdb-test-sso-token-revoked", region: "us-west-2")
         let refusedListing = try request("aws.sso.directory", ["id": emptyID])
         try check(refusedListing["code"] as? String == "signInRequired" && refusedListing["accounts"] == nil && (try secretFree(refusedListing)))
         // No portal reachable is a connection problem, not a sign-in problem.
@@ -3637,6 +3832,41 @@ enum SharedAWSServiceTests {
         try check((try request("aws.profile.update", ["profileId": web, "name": "web", "changes": ["accountId": "111111111111"]])["error"] as? String)?.contains("console sign-in") == true)
         let webRenamed = try request("aws.profile.update", ["profileId": web, "name": "web", "changes": ["name": "web console", "region": "eu-west-1"]])
         try check(profileIDs(webRenamed)["web console"] == web && signIn(webRenamed, "web console")["state"] as? String == "signedIn")
+        // Automatic checks never keep the user from signing in. They leave a
+        // job free, and when the user's own checks have taken the rest, a
+        // sign-in takes the place of an automatic check, which runs later.
+        let exportDelay = root.appendingPathComponent("export-delay")
+        try Data("3".utf8).write(to: exportDelay)
+        let callsBeforePass = calls().count
+        let passStarted = Date().timeIntervalSince1970
+        service.runAccessCheckPass(now: passStarted + 2 * SharedAWSService.accessRecheckInterval)
+        let passDeadline = Date().addingTimeInterval(5)
+        while calls().count < callsBeforePass + 2 && Date() < passDeadline { settle(0.02) }
+        settle(0.2)
+        // Two automatic checks at a time, however many are waiting.
+        let automatic = calls().dropFirst(callsBeforePass).compactMap { $0["profile"] as? String }
+        try check(automatic.count == 2 && Set(automatic).count == 2)
+        let busy = try request("aws.catalog")
+        let idle = profileIDs(busy).filter { !automatic.contains($0.key) && ["team developer", "staging audit", "legacy", "legacy-two", "alpha"].contains($0.key) }.sorted { $0.key < $1.key }
+        try check(idle.count >= 2)
+        for (_, id) in idle.prefix(2) { try check(try request("aws.check", ["profileId": id, "manual": true])["accepted"] as? Bool == true) }
+        // Every job is now taken. A third manual check has to wait, but a
+        // sign-in does not.
+        if idle.count > 2 { try check(try request("aws.check", ["profileId": idle[2].value, "manual": true])["error"] != nil) }
+        let preempting = try request("aws.signIn.start", ["ssoSession": "empty"])
+        try check(preempting["error"] == nil && preempting["accepted"] as? Bool == true)
+        _ = try waitFor { $0["signInAttempt"] as? String == "" && signIn($0, "empty")["state"] as? String == "signedIn" }
+        try files.removeItem(at: exportDelay)
+        try? files.removeItem(at: root.appendingPathComponent("export-started"))
+        // The check that made room is run again, with the rest of the queue.
+        func exportsSincePass(_ name: String) -> Int { calls().dropFirst(callsBeforePass).filter { $0["operation"] as? String == "configure" && $0["profile"] as? String == name }.count }
+        let caughtUp = try waitFor { catalog in
+            automatic.reduce(0) { $0 + exportsSincePass($1) } >= 3 && (automatic + idle.prefix(2).map(\.key)).allSatisfy { name in
+                profileIDs(catalog)[name].map { state(catalog, $0) == "ready" && (checkedAt(catalog, $0) ?? 0) >= passStarted } == true
+            }
+        }
+        try check(automatic.contains { exportsSincePass($0) >= 2 } && (caughtUp["sources"] as? [String])?.isEmpty == true)
+
         // Sharing follows a rename, and stops before the profile comes to
         // mean a different role.
         try check(try request("aws.source.enable", ["profileId": alpha])["error"] == nil)
@@ -3646,6 +3876,51 @@ enum SharedAWSServiceTests {
         try check(sourceRenamed["error"] == nil && sourceRenamed["sources"] as? [String] == [alpha] && profileIDs(sourceRenamed)["alpha main"] == alpha)
         let stillShared = try waitFor { state($0, alpha) == "ready" && ($0["accounts"] as? [[String: Any]])?.first?["available"] as? Bool == true }
         try check(stillShared["sources"] as? [String] == [alpha])
+        // Signing in again through a profile that already shares renews what
+        // it shares, whether or not the request asks to start sharing. A
+        // profile that does not share is never enrolled by it.
+        func sharedExpiry(_ catalog: [String: Any]) -> Double { (catalog["accounts"] as? [[String: Any]])?.first?["expires"] as? Double ?? 0 }
+        let exportsBeforeSignIn = exports("alpha main")
+        try check(try request("aws.signIn.start", ["profileId": alpha, "enroll": false])["accepted"] as? Bool == true)
+        let renewedShare = try waitFor { $0["signInProfile"] as? String == "" && exports("alpha main") > exportsBeforeSignIn && state($0, alpha) == "ready" && ($0["accounts"] as? [[String: Any]])?.first?["available"] as? Bool == true }
+        try check(renewedShare["sources"] as? [String] == [alpha] && sharedExpiry(renewedShare) >= sharedExpiry(stillShared) && sharedExpiry(renewedShare) > Date().timeIntervalSince1970)
+        let exportsBeforeOther = exports("alpha main")
+        try check(try request("aws.signIn.start", ["profileId": teamDev, "enroll": false])["accepted"] as? Bool == true)
+        let otherSignedIn = try waitFor { $0["signInProfile"] as? String == "" && exports("alpha main") > exportsBeforeOther && state($0, alpha) == "ready" && state($0, teamDev) == "ready" }
+        try check(otherSignedIn["sources"] as? [String] == [alpha] && (otherSignedIn["accounts"] as? [[String: Any]])?.count == 1)
+
+        // An edit that cannot be made leaves sharing exactly as it was. It
+        // is checked before sharing is stopped, not after.
+        func stillSharing(line: UInt = #line) throws {
+            let catalog = try request("aws.catalog")
+            try check(catalog["sources"] as? [String] == [alpha] && (catalog["accounts"] as? [[String: Any]])?.count == 1 && profileIDs(catalog)["alpha main"] == alpha, line: line)
+            try check((catalog["accounts"] as? [[String: Any]])?.first?["available"] as? Bool == true && state(catalog, alpha) == "ready", line: line)
+        }
+        let beforeRefusedEdits = try text()
+        let nameTaken = try request("aws.profile.update", ["profileId": alpha, "name": "alpha main", "changes": ["name": "legacy", "roleName": "Operator"]])
+        try check((nameTaken["error"] as? String)?.contains("already exists") == true)
+        try stillSharing()
+        let sessionTaken = try request("aws.signIn.save", ["id": teamID, "name": "empty", "startURL": "https://elsewhere.awsapps.com/start", "region": "us-east-1"])
+        try check((sessionTaken["error"] as? String)?.contains("already exists") == true)
+        try stillSharing()
+        // A sign-in that another section of the file still uses is not deleted.
+        try Data((beforeRefusedEdits + "\n[default]\nsso_session = team\nsso_account_id = 123456789012\nsso_role_name = Shadowed\n\n[profile default]\nregion = us-east-1\n").utf8).write(to: config)
+        let stillUsed = try request("aws.signIn.delete", ["id": teamID, "deleteProfiles": true])
+        try check((stillUsed["error"] as? String)?.contains("still uses this sign-in") == true)
+        try Data(beforeRefusedEdits.utf8).write(to: config)
+        try stillSharing()
+        // When the write itself fails after sharing stopped, sharing starts again.
+        let editBackups = root.appendingPathComponent("aws-profiles/backups")
+        try check(files.fileExists(atPath: editBackups.path))
+        try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: editBackups.path)
+        let unwritten = try request("aws.profile.update", ["profileId": alpha, "name": "alpha main", "changes": ["roleName": "Operator"]])
+        let unwrittenDelete = try request("aws.profile.delete", ["profileId": alpha, "name": "alpha main"])
+        let unwrittenSave = try request("aws.signIn.save", ["id": teamID, "name": "team", "startURL": "https://elsewhere.awsapps.com/start", "region": "us-east-1"])
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: editBackups.path)
+        try check(unwritten["error"] != nil && unwrittenDelete["error"] != nil && unwrittenSave["error"] != nil && (try text()) == beforeRefusedEdits)
+        let restoredShare = try waitFor { state($0, alpha) == "ready" && ($0["accounts"] as? [[String: Any]])?.first?["available"] as? Bool == true }
+        try check(restoredShare["sources"] as? [String] == [alpha] && (try secretFree(restoredShare)))
+        try stillSharing()
         let repointed = try request("aws.profile.update", ["profileId": alpha, "name": "alpha main", "changes": ["roleName": "Operator"]])
         let operatorID = profileIDs(repointed)["alpha main"] ?? ""
         try check(repointed["error"] == nil && operatorID.count == 64 && operatorID != alpha)
@@ -3703,12 +3978,32 @@ enum SharedAWSServiceTests {
         try check(pending["kind"] as? String == "console" && pending["name"] as? String == "console new" && pending["attempt"] as? String == consoleStart["signInAttempt"] as? String)
         try check(pending["id"] as? String == consoleDuring["signInProfile"] as? String && (pending["id"] as? String)?.count == 64 && pending.count == 4)
         try check(try text() == beforeConsole && profileIDs(consoleDuring)["console new"] == nil && (try pendingFiles()).count == 1)
+        // It is listed with the other sign-ins while the browser is open, so
+        // every window can show it. There is no profile yet, nothing to
+        // start, and nothing to edit.
+        func pendingEntries(_ catalog: [String: Any]) -> [[String: Any]] { signIns(catalog).filter { ($0["profileIds"] as? [String])?.isEmpty == true && $0["kind"] as? String == "console" } }
+        let pendingEntry = signIn(consoleDuring, "console new")
+        let expectedPending: [String: Any] = ["id": pending["id"] as? String ?? "", "kind": "console", "name": "console new", "detail": "", "startURL": "", "region": "",
+                                              "profileIds": [String](), "state": "signingIn", "endIsEstimate": true, "duration": 43_200.0, "durationSource": "default",
+                                              "canRestart": false, "canConfigure": false, "editable": false, "start": [String: Any]()]
+        try check(NSDictionary(dictionary: pendingEntry).isEqual(to: expectedPending) && pendingEntries(consoleDuring).count == 1)
+        try check(signIns(consoleDuring).filter { $0["id"] as? String == pending["id"] as? String }.count == 1)
+        var statusPending: [String: Any] = [:]
+        let statusPendingDeadline = Date().addingTimeInterval(5)
+        while statusPending.isEmpty && Date() < statusPendingDeadline {
+            statusPending = ((service.status()["catalog"] as? [String: Any])?["signIns"] as? [[String: Any]] ?? []).first { $0["id"] as? String == pending["id"] as? String } ?? [:]
+            if statusPending.isEmpty { settle(0.05) }
+        }
+        try check(NSDictionary(dictionary: statusPending).isEqual(to: expectedPending))
         try check((try request("aws.console.add", ["name": "second", "region": "us-east-1"])["error"] as? String)?.contains("Complete or cancel") == true)
         let consoleAdded = try waitFor { profileIDs($0)["console new"] != nil }
         try files.removeItem(at: delay); try files.removeItem(at: started)
         let consoleID = profileIDs(consoleAdded)["console new"] ?? ""
         try check(try text() == beforeConsole + "\n[profile console new]\nlogin_session = arn:aws:iam::123456789012:user/synthetic-console\nregion = us-east-2\n")
         try check(consoleAdded["pendingSignIn"] == nil && consoleAdded["signInProfile"] as? String == "" && (try pendingFiles()).isEmpty)
+        // Signed in, the entry is the profile's own. The pending one is gone.
+        try check(pendingEntries(consoleAdded).isEmpty && signIns(consoleAdded).filter { $0["name"] as? String == "console new" }.count == 1)
+        try check(!signIns(consoleAdded).contains { $0["id"] as? String == pending["id"] as? String && $0["state"] as? String == "signingIn" })
         let consoleEntry = signIn(consoleAdded, "console new")
         try check(consoleEntry["id"] as? String == consoleID && consoleEntry["kind"] as? String == "console" && consoleEntry["state"] as? String == "signedIn" && consoleEntry["detail"] as? String == "synthetic-console")
         try check(abs((consoleEntry["signedInAt"] as? Double ?? 0) - Date().timeIntervalSince1970) < 30 && consoleEntry["expectedEnd"] as? Double == (consoleEntry["signedInAt"] as? Double ?? 0) + 43_200 && consoleEntry["endIsEstimate"] as? Bool == true)
@@ -3722,15 +4017,21 @@ enum SharedAWSServiceTests {
         try Data().write(to: delay)
         let cancelled = try request("aws.console.add", ["name": "console cancelled", "region": "us-east-1"])
         try check(try waitForFile(started))
-        try check(try request("aws.signIn.cancel", ["signInAttempt": cancelled["signInAttempt"] as? String ?? ""])["accepted"] as? Bool == true)
+        let signInsBeforeCancel = signIns(try request("aws.catalog"))
+        try check(signInsBeforeCancel.contains { $0["name"] as? String == "console cancelled" && $0["state"] as? String == "signingIn" } && signInsBeforeCancel.count == signIns(consoleAdded).count + 1)
+        let cancelReply = try request("aws.signIn.cancel", ["signInAttempt": cancelled["signInAttempt"] as? String ?? ""])
+        try check(pendingEntries(try request("aws.catalog")).isEmpty)
+        try check(cancelReply["accepted"] as? Bool == true)
         try files.removeItem(at: delay); try files.removeItem(at: started)
         settle(1.2)
         let afterCancel = try request("aws.catalog")
         try check(afterCancel["pendingSignIn"] == nil && afterCancel["signInProfile"] as? String == "" && profileIDs(afterCancel)["console cancelled"] == nil)
+        try check(pendingEntries(afterCancel).isEmpty && titles(afterCancel) == titles(consoleAdded))
         try check(try text() == afterConsole && (try pendingFiles()).isEmpty)
         try Data("1".utf8).write(to: root.appendingPathComponent("signin-fail"))
         try check(try request("aws.console.add", ["name": "console failed", "region": "us-east-1"])["accepted"] as? Bool == true)
-        _ = try waitFor { $0["signInProfile"] as? String == "" }
+        let afterFailure = try waitFor { $0["signInProfile"] as? String == "" }
+        try check(afterFailure["pendingSignIn"] == nil && pendingEntries(afterFailure).isEmpty && titles(afterFailure) == titles(consoleAdded))
         try files.removeItem(at: root.appendingPathComponent("signin-fail"))
         try check(try text() == afterConsole && (try pendingFiles()).isEmpty && profileIDs(try request("aws.catalog"))["console failed"] == nil)
         for (payload, expected) in [(["name": "console new", "region": "us-east-1"], "already exists"), (["name": "alpha main", "region": "us-east-1"], "already exists"),
