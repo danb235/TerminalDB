@@ -1106,7 +1106,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         ])
         for child in stack.arrangedSubviews { child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         if !embedded {
-            panel.title = "AWS Access — " + PeerProtocol.displayName(Host.current().localizedName ?? "This Mac")
+            panel.title = "AWS Access on " + PeerProtocol.displayName(Host.current().localizedName ?? "This Mac")
             panel.isReleasedWhenClosed = false; panel.delegate = self
             panel.contentView = view; panel.minSize = NSSize(width: 600, height: 520)
         }
