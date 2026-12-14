@@ -7,15 +7,17 @@ they do not prove real AWS authentication works.
 
 ## User-perspective scenarios
 
-1. Open AWS Access. Check This Mac context, helpful empty state and separate
-   Profiles / Sync Macs views. Terminal pairing or Claude approval never opts
-   a Mac into AWS sharing.
-2. Enable AWS sync on both QA Macs using native controls. A one-sided opt-in
+1. Open Accounts → AWS. Check This Mac context, the empty state with its
+   Add… button, and the separate Sharing page. Terminal pairing or Claude
+   approval never opts a Mac into AWS sharing.
+2. Enable AWS sharing on both QA Macs using native controls. A one-sided opt-in
    transfers no credentials and gives practical counterpart instructions.
 3. Confirm existing synthetic SSO and console-login profiles appear without
-   re-entering their settings. Exercise Sign In and Share Current Sign-In.
-   Original source configuration stays byte-identical. Check nonsecret
-   account/role/expiry information and practical expired-login recovery.
+   re-entering their settings, grouped under their sign-ins. Exercise Sign In
+   on a sign-in's header, then Share with Approved Macs in a profile's actions
+   menu. Signing in alone shares nothing. Original source configuration stays
+   byte-identical. Check nonsecret account/role information, the estimated
+   sign-in end, and practical expired-login recovery.
 4. Use a profile on another Mac with the native button. Its process mapping
    references that Mac's installed helper. Run a harmless fixture AWS command
    through the ordinary CLI/profile path; inspect only a boolean marker.
@@ -42,6 +44,10 @@ arbitrary process-profile denial, local code identity, remote export denial,
 separate two-sided AWS approval, and real-agent recovery.
 
 ## Execution record
+
+This record was taken on an earlier build. Its Share Current Sign-In action
+is now Share with Approved Macs in a profile's actions menu, and its Sync Macs
+view is now the Sharing page.
 
 Automated: `make test-ci` passed 96 surface checks, native product self-tests,
 302 native peer checks (including 59 AWS store, 50 configuration and 66 AWS

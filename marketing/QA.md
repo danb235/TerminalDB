@@ -171,3 +171,20 @@ sharing remains selected and source-offline use still ends at actual expiry.
   through their normal controls.
 - Native interface and live provider outcomes are recorded separately in the
   AWS Ready QA pass; website review does not substitute for them.
+
+## Sign-in copy
+
+Review AWS copy against the sign-in interface. Sign In, Reauthenticate and
+the estimated end time are on each sign-in. Access is checked automatically,
+so the site must not mention Check Access, Details, or a Sign In Here action
+for a local profile. Sharing is chosen per profile from its actions menu, and
+signing in never starts sharing. A received profile offers Sign In on This
+Mac only when its shared access is not usable.
+
+- Static site validation (`python3 marketing/test_site.py`) passes with the
+  updated copy.
+- Local browser review at desktop and 390-pixel widths, including the AWS
+  section and the source-offline FAQ through their normal controls: pending.
+
+The sections above record reviews of earlier builds. They name the Sign In
+Here, Check Access and Details controls of those builds.
