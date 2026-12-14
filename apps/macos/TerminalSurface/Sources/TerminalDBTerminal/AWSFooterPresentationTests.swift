@@ -184,6 +184,11 @@ public final class TDBAWSFooterPresentationTests: NSObject {
         try check(title(value) == "AWS · console-admin Sign in · alpha-sso 5h" && attention(value), "an ended sign-in leads the other countdown")
         try check(value["compactTitle"] as? String == "AWS · Sign in to console-admin" && value["shortTitle"] as? String == "AWS · Sign in", "one ended sign-in is named")
         try check(near(refresh(value), 60) && value["spoken"] as? String == "console-admin, sign-in needed. alpha-sso, 5 hours left", "the countdown beside an ended sign-in keeps ticking")
+        // A sign-in left signed out for more than a day no longer displaces a live countdown.
+        value = footer([sso("alpha-sso", state: "signedOut", signedIn: false, ended: -25 * 3600), console(left: 3600)])
+        try check(title(value) == "AWS · console-admin 1h" && !attention(value) && infos(value).count == 2, "an old ended sign-in stops nagging but stays in the menu")
+        value = footer([sso("alpha-sso", state: "signedOut", signedIn: false, ended: -23 * 3600), console(left: 3600)])
+        try check(attention(value) && title(value).contains("alpha-sso Sign in"), "a sign-in that ended within a day still asks for sign-in")
         value = footer([sso("alpha-sso", state: "signedOut", ended: -60), console(state: "signedOut")])
         try check(title(value) == "AWS · alpha-sso Sign in · console-admin Sign in" && value["compactTitle"] as? String == "AWS · Sign in" &&
                   value["spoken"] as? String == "alpha-sso, sign-in needed. console-admin, sign-in needed" && refresh(value) == 0, "several ended sign-ins")

@@ -9,6 +9,7 @@ public final class TDBAWSFooterPresentation: NSObject {
     static let estimateNote = "AWS does not report when a session ends. TerminalDB times it from your last sign-in."
     static let startOperation = "aws.signIn.start"
     static let cancelOperation = "aws.signIn.cancel"
+    static let reminderWindow: Double = 24 * 3600
     private static let maximumSignIns = 32
     private static let attentionSeconds = 30 * 60
     private static let secondsModeLimit = 10 * 60
@@ -274,8 +275,12 @@ public final class TDBAWSFooterPresentation: NSObject {
             if remaining > 0 { return .active(max(1, Int(min(remaining, 4_000_000_000).rounded(.up)))) }
             return signIn.endIsEstimate ? .lapsed : .ended
         case "signedOut":
-            // Only a session the user had here is worth a reminder.
-            return signIn.endedAt != nil || signIn.signedInAt != nil ? .ended : .never
+            // Only a session the user had here is worth a reminder, and only
+            // for a day. A sign-in left signed out for longer is one the user
+            // is not using, and it must not displace a live countdown.
+            guard signIn.endedAt != nil || signIn.signedInAt != nil else { return .never }
+            let last = signIn.endedAt ?? [signIn.expectedEnd, signIn.signedInAt].compactMap({ $0 }).max() ?? now
+            return now - last <= reminderWindow ? .ended : .never
         default: return .unknown
         }
     }
