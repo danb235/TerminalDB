@@ -169,7 +169,7 @@ struct AWSDirectory {
     var existing: [String: String] = [:]
     var truncated = false
     // Marks an account whose roles the service could not list.
-    static let rolesUnavailableKey = "rolesUnavailable"
+    static let rolesUnavailableKey = "rolesIncomplete"
     var pairCount: Int { accounts.reduce(0) { $0 + $1.roles.count } }
     var incomplete: Bool { truncated || accounts.contains(where: \.rolesUnavailable) }
 
