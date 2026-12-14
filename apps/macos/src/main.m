@@ -280,6 +280,13 @@ static BOOL TerminalDBReapShell(pid_t pid) {
 
 
 
+@interface AppDelegate ()
+// A refresh asked for while a status request is in flight runs when it lands,
+// so a change the service announces is never dropped until the next poll.
+@property(nonatomic) BOOL awsStatusRefreshPending;
+@property(nonatomic) NSUInteger awsStatusFollowUpGeneration;
+@end
+
 @implementation AppDelegate
 
 - (BOOL)terminalWindowDidRequestCancel:(NSWindow *)window {
@@ -1863,6 +1870,7 @@ static BOOL TerminalDBReapShell(pid_t pid) {
 - (void)invalidateAWSStatus {
     self.awsStatusGeneration++;
     self.awsStatusRequestInFlight = NO;
+    self.awsStatusRefreshPending = NO;
     NSString *name = self.sessionClient.workstationName ?: @"This Mac";
     NSString *detail = [NSString stringWithFormat:@"Reconnect to %@ to check AWS access. Last-known accounts stay on that Mac.", name];
     NSMutableDictionary *snapshot = [self.awsStatusSnapshot mutableCopy] ?: [NSMutableDictionary dictionary];
@@ -1879,13 +1887,17 @@ static BOOL TerminalDBReapShell(pid_t pid) {
     if (TerminalDBRunsSessionHost()) return;
     TDBSessionClient *client = self.sessionClient;
     if (!client) {
+        self.claudeStatusBar.awsSignInLocal = NO;
         [self.claudeStatusBar applyAWSStatus:@{@"state": @"loading"}];
         return;
     }
     self.claudeStatusBar.accountWorkstationName = client.workstationName ?: @"This Mac";
+    // Browser sign-in from the footer is for a tab that runs on this Mac.
+    self.claudeStatusBar.awsSignInLocal = client.workstationID.length == 0;
     if (!client.connected || client.ended) { [self invalidateAWSStatus]; return; }
-    if (self.awsStatusRequestInFlight) return;
+    if (self.awsStatusRequestInFlight) { self.awsStatusRefreshPending = YES; return; }
     self.awsStatusRequestInFlight = YES;
+    self.awsStatusRefreshPending = NO;
     NSUInteger generation = self.awsStatusGeneration;
     NSString *workstation = [client.workstationID copy];
     NSString *session = [client.sessionID copy];
@@ -1909,7 +1921,24 @@ static BOOL TerminalDBReapShell(pid_t pid) {
         pane.awsStatusSnapshot = snapshot;
         [pane.claudeStatusBar applyAWSStatus:snapshot];
         [pane.awsAccountsPanel applyStatusSnapshot:snapshot];
+        if (pane.awsStatusRefreshPending) [pane refreshAWSStatus];
     }];
+}
+
+// After a footer sign-in action the status changes within moments: first to
+// Signing in, then to the new session. The service announces both through
+// aws.changed. These few extra reads cover a missed announcement without
+// waiting for the regular ten second poll.
+- (void)refreshAWSStatusPromptly {
+    NSUInteger generation = ++self.awsStatusFollowUpGeneration;
+    [self refreshAWSStatus];
+    __weak AppDelegate *weakSelf = self;
+    for (NSNumber *delay in @[@0.4, @1.2, @2.5, @5.0]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            AppDelegate *pane = weakSelf;
+            if (pane && pane.awsStatusFollowUpGeneration == generation) [pane refreshAWSStatus];
+        });
+    }
 }
 
 - (AppDelegate *)terminalControllerForSessionIdentifier:
@@ -6091,6 +6120,31 @@ static BOOL TerminalDBReapShell(pid_t pid) {
     [self showAccountsProvider:1];
 }
 
+// One-click sign-in from the footer menu. It goes through the same client the
+// footer's status came from, and only for a connected tab on this Mac. Anything
+// else is handled in the Accounts panel.
+- (void)claudeStatusBar:(ClaudeStatusBar *)statusBar
+ didRequestAWSOperation:(NSString *)operation
+                payload:(NSDictionary *)payload {
+    (void)statusBar;
+    TDBSessionClient *client = self.sessionClient;
+    BOOL supported = [operation isEqualToString:@"aws.signIn.start"] || [operation isEqualToString:@"aws.signIn.cancel"];
+    if (!supported || client == nil || client.workstationID.length > 0 || !client.connected || client.ended) {
+        [self showAccountsProvider:1];
+        return;
+    }
+    __weak AppDelegate *weakSelf = self;
+    [client request:operation payload:payload ?: @{} completion:^(NSDictionary *result) {
+        AppDelegate *pane = weakSelf;
+        if (!pane || pane.sessionClient != client) return;
+        // A refusal has already been shown: the client reports every failed
+        // operation to its event handler, which raises it in the command bar.
+        (void)result;
+        [pane refreshAWSStatusPromptly];
+    }];
+    [self refreshAWSStatusPromptly];
+}
+
 - (void)claudeStatusBar:(ClaudeStatusBar *)statusBar
  didRequestLoginProfile:(ClaudeProfile *)profile {
     if (self.sessionClient) {
@@ -7840,6 +7894,10 @@ static BOOL TerminalDBReapShell(pid_t pid) {
         failures++;
     }
 
+    if (![TDBAWSFooterPresentationTests run]) {
+        fprintf(stderr, "FAIL AWS footer presentation\n");
+        failures++;
+    }
     if (![ClaudeStatusBar runUsageNormalizationSelfTests] || ![ClaudeStatusBar runInterfaceSelfTests]) {
         fprintf(stderr,
                 "FAIL usage normalization and burn-rate forecasting\n");
