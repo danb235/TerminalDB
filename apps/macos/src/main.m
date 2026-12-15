@@ -1630,8 +1630,7 @@ static BOOL TerminalDBReapShell(pid_t pid) {
                     restored[(NSUInteger)selected].window.tabGroup
                         .selectedWindow =
                             restored[(NSUInteger)selected].window;
-                    [restored[(NSUInteger)selected].window
-                        makeKeyAndOrderFront:nil];
+                    [TDBActivation present:restored[(NSUInteger)selected].window];
                 }
             };
         root.productWindowController.openAPISettingsHandler = ^{
@@ -1648,7 +1647,7 @@ static BOOL TerminalDBReapShell(pid_t pid) {
         };
         root.productWindowController.activateTerminalHandler = ^{
             AppDelegate *active = (weakProductOwner ?: [weakRoot activeTerminalController]);
-            [active.window makeKeyAndOrderFront:nil];
+            [TDBActivation present:active.window];
             [active.window makeFirstResponder:active.terminalView];
         };
         root.productWindowController.askAIHandler =
@@ -1902,14 +1901,13 @@ static BOOL TerminalDBReapShell(pid_t pid) {
                 [weakSelf handleAWSSignInReminder:signIn renew:renew attempt:attempt + 1];
             });
         } else {
-            [NSApp activateIgnoringOtherApps:YES];
+            [TDBActivation activate];
             [[root activeTerminalController] showAccountsProvider:1];
         }
         return;
     }
     if (renew && [pane.claudeStatusBar performAWSRenewalForSignIn:signIn]) return;
-    [NSApp activateIgnoringOtherApps:YES];
-    [pane.claudeStatusBar.window makeKeyAndOrderFront:nil];
+    [TDBActivation presentAndActivate:pane.claudeStatusBar.window];
     [pane.claudeStatusBar showAWSSignInsFocusingSignIn:signIn];
 }
 
@@ -3064,7 +3062,7 @@ static BOOL TerminalDBReapShell(pid_t pid) {
 - (void)pasteCommandForReview:(NSString *)command {
     if (command.length == 0) return;
     [self.terminalView pasteString:command];
-    [self.window makeKeyAndOrderFront:nil];
+    [TDBActivation present:self.window];
     [self.window makeFirstResponder:self.terminalView];
 }
 
@@ -3166,7 +3164,7 @@ static BOOL TerminalDBReapShell(pid_t pid) {
             @"environment" : environment,
             @"approved_at" : @([NSDate date].timeIntervalSince1970),
         };
-        [self.window makeKeyAndOrderFront:nil];
+        [TDBActivation present:self.window];
         [self.window makeFirstResponder:self.terminalView];
         [self.terminalView pasteString:trimmed];
         [self.terminalView sendUserBytes:"\r" length:1];
@@ -3283,7 +3281,7 @@ static BOOL TerminalDBReapShell(pid_t pid) {
                     setDraftPrompt:[NSString stringWithFormat:
                         @"Explain this command and its likely effects:\n\n%@",
                         command]];
-                [strongController.window makeKeyAndOrderFront:nil];
+                [TDBActivation present:strongController.window];
             };
         controller.historyController.runbookHandler =
             ^(NSDictionary *record) {
@@ -3334,7 +3332,7 @@ static BOOL TerminalDBReapShell(pid_t pid) {
     if (backgroundUIQA && !visibleUIQA) {
         [controller.window orderBack:nil];
     } else {
-        [controller.window makeKeyAndOrderFront:nil];
+        [TDBActivation present:controller.window];
     }
     [controller.window makeFirstResponder:controller.terminalView];
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -6339,7 +6337,7 @@ static BOOL TerminalDBReapShell(pid_t pid) {
     [self.claudeStatusBar selectProfile:profile];
     [self updateWindowTitle];
     if (!TerminalDBRunsSessionHost()) {
-        [self.window makeKeyAndOrderFront:nil];
+        [TDBActivation present:self.window];
         [self.window makeFirstResponder:self.terminalView];
     }
 
@@ -7309,7 +7307,7 @@ static BOOL TerminalDBReapShell(pid_t pid) {
         TerminalDBCommandBarHeight(NO, YES, 44, NO) != 0 ||
         TerminalDBCommandBarHeight(YES, NO, 44, NO) != 0 ||
         TerminalDBCommandBarHeight(YES, YES, 80, YES) != 80 ||
-        ![TerminalLedgerBar runInterfaceSelfTests] || ![TDBAWSAccessPanel runInterfaceSelfTests] || ![TDBSharedAccountPanel runInterfaceSelfTests] || ![TDBSharedPreferences runSelfTests] || ![TDBAWSProfileEditorTests runSelfTests]) {
+        ![TerminalLedgerBar runInterfaceSelfTests] || ![TDBAWSAccessPanel runInterfaceSelfTests] || ![TDBSharedAccountPanel runInterfaceSelfTests] || ![TDBSharedPreferences runSelfTests] || ![TDBActivation runSelfTests] || ![TDBAWSProfileEditorTests runSelfTests]) {
         fprintf(stderr, "FAIL collapsible command bar geometry\n");
         failures++;
     }
@@ -8300,6 +8298,10 @@ static BOOL TerminalDBReapShell(pid_t pid) {
         failures++;
     }
 
+    if (TDBActivation.visibleWindowCount != 0) {
+        fprintf(stderr, "FAIL the self-tests put %ld windows on screen: %s\n", (long)TDBActivation.visibleWindowCount, TDBActivation.shownWindowNames.UTF8String);
+        failures++;
+    }
     if (failures == 0) {
         fprintf(stdout, "TerminalDB terminal self-tests: passed\n");
         return YES;
@@ -8387,8 +8389,16 @@ int main(void) {
             return 0;
         }
         NSApplication *app = NSApplication.sharedApplication;
+        // A self-test run can show nothing. A background QA run never comes
+        // forward or above another app's windows.
+        [TDBActivation install];
         if ([NSProcessInfo.processInfo.arguments containsObject:@"--peer-self-test"]) {
-            return [TDBPeerSelfTests run] ? 0 : 1;
+            BOOL peerPassed = [TDBPeerSelfTests run];
+            if (TDBActivation.visibleWindowCount != 0) {
+                fprintf(stderr, "FAIL the peer self-tests put %ld windows on screen: %s\n", (long)TDBActivation.visibleWindowCount, TDBActivation.shownWindowNames.UTF8String);
+                peerPassed = NO;
+            }
+            return peerPassed ? 0 : 1;
         }
         if ([NSProcessInfo.processInfo.arguments containsObject:@"--peer-agent"] ||
             [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.terminaldb.peer-agent"] ||
@@ -8414,7 +8424,7 @@ int main(void) {
         BOOL visibleVisualQA = [NSProcessInfo.processInfo.arguments
             containsObject:@"--visual-qa-show-window"];
         [app setActivationPolicy:
-            TerminalDBRunsSessionHost() || backgroundTabQA || (visualQA && !visibleVisualQA)
+            TerminalDBRunsSessionHost() || backgroundTabQA || (visualQA && !visibleVisualQA) || TDBActivation.staysInBackground
                 ? NSApplicationActivationPolicyAccessory
                 : NSApplicationActivationPolicyRegular];
         TerminalDBApplicationDelegate = [[AppDelegate alloc] init];

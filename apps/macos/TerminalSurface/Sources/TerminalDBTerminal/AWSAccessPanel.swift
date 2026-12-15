@@ -187,7 +187,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
     private var now: Date { clockForTesting ?? Self.sharedClockForTesting ?? Date() }
 
     @objc public static func present() {
-        if let current { current.panel.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
+        if let current { TDBActivation.presentAndActivate(current.panel); return }
         let view = TDBAWSAccessPanel(); current = view; view.show()
     }
 
@@ -1817,7 +1817,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
     }
 
     private func show() {
-        panel.center(); panel.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        panel.center(); TDBActivation.presentAndActivate(panel)
         host.connect { [weak self] _ in self?.refresh() }
         agent.connect { [weak self] _ in self?.refresh() }
         start()

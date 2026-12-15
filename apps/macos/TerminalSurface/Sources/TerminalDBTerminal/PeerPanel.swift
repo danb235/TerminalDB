@@ -418,7 +418,7 @@ public final class TDBPeerPanel: NSObject, NSTableViewDataSource, NSTableViewDel
     }
     @objc private func openSessions() { if let id = selected?["id"] as? String { openSessionsHandler?(id) } }
     @objc public func addMac() {
-        if let pairPanel { pairPanel.makeKeyAndOrderFront(nil); return }
+        if let pairPanel { TDBActivation.present(pairPanel); return }
         guard client.connected, let parent = view.window else { refresh(); return }
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 450), styleMask: [.titled], backing: .buffered, defer: false)
         panel.title = "Add Mac"; pairPanel = panel
