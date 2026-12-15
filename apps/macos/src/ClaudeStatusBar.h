@@ -74,6 +74,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)accountSelectionDidComplete:(BOOL)accepted;
 - (NSView *)prepareUsagePanel;
 - (NSView *)prepareEmbeddedAccountsView;
+/// The page's action row while the page is embedded. The host pins it under
+/// the scrolling account list. Nil until the embedded page was prepared.
+@property(nonatomic, strong, readonly, nullable) NSView *embeddedAccountsFooter;
 - (void)refreshUsageDashboard;
 - (void)dismissUsagePanel:(nullable id)sender;
 - (void)didDismissUsagePanel;

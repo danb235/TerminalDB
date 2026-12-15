@@ -259,7 +259,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
                 return value
             }
             let healthy = sso("signedIn", end: time + 3 * 3600 + 12 * 60)
-            let untouchedDefaults = UserDefaults.standard.stringArray(forKey: "TDBAWSExpandedSignIns")
+            let untouchedDefaults = TDBSharedPreferences.defaults.stringArray(forKey: "TDBAWSExpandedSignIns")
             let disclosures = AWSSignInDisclosureStore.memory()
             let view = TDBAWSAccessPanel(); view.hostConnectionForTesting = true; defer { view.panel.close() }
             view.clockForTesting = clock; view.disclosureStore = disclosures
@@ -357,7 +357,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             snapshot("signed-out")
             disclosure()?.performClick(nil)
             try check(profileRows().count == 8 && hasRow("engineering") && disclosures.isExpanded(sessionID), "the disclosure shows the profiles and records the choice")
-            try check(UserDefaults.standard.stringArray(forKey: "TDBAWSExpandedSignIns") == untouchedDefaults, "tests never write the real disclosure defaults")
+            try check(TDBSharedPreferences.defaults.stringArray(forKey: "TDBAWSExpandedSignIns") == untouchedDefaults, "the panel's tests use the in-memory disclosure store")
 
             // Every row and header: one line each, nothing overlapping, one
             // action column, and titles that fit their buttons.
@@ -1082,6 +1082,22 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             embedded.applyStatusSnapshot(["catalog": signedCatalog(sso("signedOut")), "state": "ready", "stale": false])
             try check(headers(embedded).count == 2 && profileRows(embedded).count == 5 && !embedded.addButton.isHidden && embedded.addButton.isEnabled, "embedded AWS lists sign-ins, collapsed, with Add")
             disclosure(embedded)?.performClick(nil)
+            // In the Accounts pane of the smallest window the page gets about
+            // 519 by 288 points. The pinned row must still be whole there,
+            // even with the status line and the configuration notice showing.
+            let roomyStatus = embedded.status.stringValue, roomyCatalog = embedded.catalog
+            embedded.catalog["configWritable"] = false; embedded.catalog["configIssue"] = "The AWS configuration file is a symbolic link."; embedded.render()
+            embedded.status.stringValue = "Sign-in was cancelled."
+            fixtureWindow.setContentSize(NSSize(width: 519, height: 288)); embedded.view.layoutSubtreeIfNeeded(); embedded.list.layoutSubtreeIfNeeded()
+            let smallest = embedded.view.bounds
+            try check(abs(smallest.height - 288) < 1 && abs(smallest.width - 519) < 1, "the embedded page takes the pane size of the smallest window, got \(smallest.size), needs \(embedded.view.fittingSize)")
+            for button in [embedded.addButton, embedded.sharingButton, embedded.helpButton] where !button.isHidden {
+                let frame = button.superview!.convert(button.frame, to: embedded.view)
+                try check(smallest.contains(frame) && frame.height >= 16 && frame.width >= button.fittingSize.width - 1, "the pinned row is whole in the pane of the smallest window: " + button.title)
+            }
+            try check(!embedded.addButton.isHidden && !embedded.sharingButton.isHidden && !embedded.helpButton.isHidden && !embedded.configNotice.isHidden, "the smallest pane is checked with the whole pinned row and the notice")
+            try check(embedded.scroll.contentView.bounds.height >= 68, "the list keeps room for rows above the pinned row in the smallest window")
+            embedded.catalog = roomyCatalog; embedded.status.stringValue = roomyStatus; embedded.render()
             for width in [480.0, 600.0, 1000.0] {
                 fixtureWindow.setContentSize(NSSize(width: width, height: 480))
                 embedded.view.layoutSubtreeIfNeeded(); embedded.list.layoutSubtreeIfNeeded()

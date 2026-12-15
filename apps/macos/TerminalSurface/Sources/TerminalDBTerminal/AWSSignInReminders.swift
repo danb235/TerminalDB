@@ -98,7 +98,12 @@ public final class TDBAWSSignInReminders: NSObject {
     private var reconciled = false
     private var lastSnapshot: [String: Any]?
     private lazy var receiver = Receiver(owner: self)
-    var defaults = UserDefaults.standard
+    // The installed app's shared domain, or a QA run's own.
+    private var chosenDefaults: UserDefaults?
+    var defaults: UserDefaults {
+        get { chosenDefaults ?? TDBSharedPreferences.defaults }
+        set { chosenDefaults = newValue }
+    }
     var clock: () -> Date = { Date() }
 
     /// In QA fixture mode and in the self-tests nothing reaches the system.
