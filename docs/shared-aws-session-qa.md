@@ -9,8 +9,12 @@ Cancel are on each sign-in's header, sharing is in a profile's actions menu,
 and access is checked automatically. The evidence sections further down were
 recorded on earlier builds and name controls that no longer exist (a Share
 Access row button, Profile Details, Sign In Again, and Sign In Here on a
-local profile). The full plan for the sign-in interface is
-[AWS sign-ins QA](qa/aws-session-ux.md).
+local profile). A running sign-in is now cancelled with Cancel on its own
+header or in the footer popover, not with a separate Cancel Sign-In button,
+and a healthy receiving profile reads Ready on one line. Several sign-ins
+that need a sign-in can be started in turn with Sign In to All. The full plan
+for the sign-in interface, the footer popover and the reminder notification
+is [AWS sign-ins QA](qa/aws-session-ux.md).
 
 ## Automated regression plan
 
@@ -38,8 +42,11 @@ local profile). The full plan for the sign-in interface is
    sign-in's header; expand the sign-in and confirm the cached access expiry
    remains clear on the profile row.
 2. Click Sign In on the sign-in's header. Confirm the official browser login
-   opens and the header shows Signing in… with Cancel. Cancel one attempt and
-   confirm the Signed out state and cached access remain.
+   opens and the header shows Signing in… with Cancel, the only cancel control
+   shown. Cancel one attempt and confirm the Signed out state and cached
+   access remain. With two sessions signed out, confirm Sign In to All above
+   the list signs in to each in turn, and that related sessions are not
+   affected by each other's result.
 3. Complete one browser sign-in through the normal controls. Confirm related
    profiles reflect the renewed session, unrelated sessions retain their state,
    and unselected profiles remain unshared.
@@ -67,7 +74,9 @@ pass. Independent source review covers session isolation, cancellation fencing,
 bounded cache metadata reads, and least-privilege manual signing.
 
 Visible native/browser QA uses one temporary isolated app with synthetic
-profiles and a localhost approval page; it contacts no real AWS service:
+profiles and a localhost approval page; it contacts no real AWS service. The
+control names below are those of 0.6.6. Sign In and Cancel now sit on the
+sign-in's header, and Sign In Again is now Reauthenticate:
 
 - The normal app menu opens AWS Access. Engineering has cached access while its
   team SSO session needs renewal; the Sign In action is visible.
@@ -166,7 +175,11 @@ expiry-file race in the synthetic AWS CLI fixture is fixed with a file lock;
 production credential handling is unchanged.
 
 Visible QA uses an isolated native app with synthetic profiles and a local
-browser approval page. Through the normal buttons, menus, forms, and navigation:
+browser approval page. The control names below are those of 0.6.7. Share
+Access is now Share with Approved Macs in a profile's actions menu, Cancel
+Sign-In is now Cancel on the sign-in's header, Ready on This Mac is now
+Ready, and Profile Details no longer exists. Through the normal buttons,
+menus, forms, and navigation:
 
 - **Share Access** publishes a selected signed-in native profile without
   another browser login. A free incoming name imports with one click through

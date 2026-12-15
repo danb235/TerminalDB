@@ -12,37 +12,95 @@ names you pass to `--profile`. They sit under the sign-in that renews them.
 
 ## The footer
 
-The **AWS** item in the window's footer shows how long your sign-ins have
-left on the current tab's execution Mac, as a live countdown:
+The **AWS** item in the window's footer tells you about the sign-ins on the
+current tab's execution Mac. It stays quiet while nothing needs you:
 
-- With one sign-in it reads, for example, `AWS · 7h 12m`.
-- With two it names both, soonest first:
-  `AWS · my-account 3h 5m · company-sso 7h 12m`.
-- With more it shows the most pressing one and a count of the others:
-  `AWS · company-sso 42m · +2`.
-- In the last ten minutes it counts minutes and seconds, for example `9:41`.
+- With more than an hour left on every sign-in it shows only the soonest
+  end, in whole hours and with no names, for example `AWS · 8h`.
+- In a sign-in's last hour it names that sign-in and counts minutes, for
+  example `AWS · company-sso 42m`. If another sign-in is also in its last
+  hour, a count follows: `AWS · company-sso 42m · +1`.
+- In the last ten minutes it counts minutes and seconds, for example
+  `AWS · company-sso 9:41`.
 - With 30 minutes or less left it changes to the footer's attention color.
-- When a session has ended, or when no sign-in is signed in, it asks for
-  sign-in, for example `AWS · Sign in`.
-  When an estimated end time has passed it reads
-  `AWS · Session may have ended`. With several sign-ins it names the one
-  concerned.
-- A narrow window shortens the text to the most pressing sign-in.
+- When a sign-in has ended it reads `AWS · Sign in to company-sso`. When an
+  estimated end time has passed it reads `AWS · company-sso may have ended`.
+  When two or more sign-ins need you it reads `AWS · Sign in · 2`.
+- When no sign-in is signed in and none ended recently it reads
+  `AWS · Sign in`, without the attention color.
+- When the footer is short of room, a long name is shortened in its middle,
+  and then the name is left out (`AWS · 42m`, `AWS · Sign in`).
 
-Click **AWS** to open a menu. For each sign-in it lists the state (for
-example "company-sso · 7h 12m left, until about 4:34 PM") and one action:
-**Sign In**, **Reauthenticate**, or **Cancel Sign-In** while a browser sign-in
-is running. **Manage AWS Profiles…** opens **Accounts → AWS**. For a tab that
-runs on another Mac the menu shows the states without the sign-in actions.
-When the Mac has no sign-ins yet, clicking **AWS** opens **Accounts → AWS**
-directly.
+Click **AWS** to open the sign-ins popover above it. You can also choose
+**TerminalDB → AWS Sign-Ins…** or press Control Command A. The popover has:
+
+- One row per sign-in, with its name, its state (for example "8 h left ·
+  until about 4:34 PM" or "Signed out · ended 2:10 PM"), and one button:
+  **Sign In**, **Reauthenticate**, or **Cancel** while its browser sign-in is
+  running. Rows update while the popover is open, and count seconds in the
+  last ten minutes.
+- **Sign In to All (2)**, with the count, when two or more sign-ins need a
+  sign-in. See [Sign In to All](#sign-in-to-all).
+- **Remind Me Before Sign-Ins End**. See [Reminders](#reminders).
+- **Manage AWS Profiles…**, which opens **Accounts → AWS**.
+
+When the popover opens, the keyboard focus is on the first sign-in that needs
+a sign-in, so pressing Return starts it. Tab and the arrow keys move between
+the buttons, Return and Space press the focused one, and Escape closes the
+popover. Sign-ins that were never signed in on this Mac come last, under
+**Not signed in**.
+
+For a tab that runs on another Mac the popover shows the states only. It has
+no sign-in buttons, no **Sign In to All** and no reminder setting, and it says
+that sign-ins are renewed on that Mac. When the Mac has no sign-ins yet,
+clicking **AWS** opens **Accounts → AWS** directly.
 
 The footer only reminds you about sign-ins you are using. A sign-in that
 ended more than a day ago, or that was never signed in on this Mac, stays out
-of the footer text. It is still listed in the menu as **Not signed in**, with
-**Sign In**. If a profile has a problem that signing in cannot fix, such as
-denied access, the footer shows that problem and the sign-in states stay in
-the menu and tooltip.
+of the footer text. It is still listed in the popover, with **Sign In**. If a
+profile has a problem that signing in cannot fix, such as denied access, the
+footer shows that problem and the sign-in states stay in the popover and
+tooltip.
+
+### Sign In to All
+
+When several sign-ins need you, one action signs in to each of them in turn.
+Only one browser sign-in runs at a time, and the next starts when the
+previous one is over, whether it succeeded or failed. **Cancel** on the
+running sign-in stops the rest.
+
+- In the popover, choose **Sign In to All (2)**. Sign-ins that are waiting
+  for their turn read "Waiting to sign in…".
+- In **Accounts → AWS**, a line above the list reads, for example, "3
+  sign-ins need you to sign in." with a **Sign In to All** button. While it
+  runs, the line says which sign-in is in progress, for example "Signing in
+  to company-sso (2 of 3)."
+- In the app menu, choose **TerminalDB → Sign In to All AWS Sign-Ins**. It is
+  available when at least one sign-in on this Mac needs a sign-in and none is
+  running.
+
+The popover and the panel offer the button when two or more sign-ins need a
+sign-in. With one, use its own **Sign In** button.
+
+### Reminders
+
+TerminalDB shows a macOS notification about 15 minutes before a sign-in on
+this Mac is expected to end, for example "company-sso ends in about 15
+minutes".
+
+- The notification has one button, **Reauthenticate** or **Sign In**, which
+  renews exactly that sign-in. Clicking the notification itself brings
+  TerminalDB forward and opens the popover on that sign-in.
+- Reminders are on by default. macOS asks for permission to show
+  notifications the first time there is a reminder to schedule. If you
+  decline, TerminalDB shows no reminders and does not ask again.
+- Turn reminders off or on with **Remind Me Before Sign-Ins End** in the
+  popover. Turning them off withdraws reminders that were already scheduled.
+- Each session end reminds once. If the expected end moves, for example
+  because you change **Session Length**, the reminder moves with it.
+- A sign-in first seen with less than 15 minutes left reminds at once, with
+  the real time left. With less than 2 minutes left there is no reminder.
+- Sign-ins on another Mac are not reminded here.
 
 Reconnecting and out-of-date status are shown explicitly. They never silently
 fall back to the viewing Mac's profiles. Drawing the footer and opening
@@ -105,7 +163,9 @@ Hold the pointer over the state line for the full explanation, including why
 an end time is approximate.
 
 The state turns orange when the sign-in needs you, and when less than 30
-minutes remain. Only one browser sign-in runs at a time.
+minutes remain. Only one browser sign-in runs at a time. When two or more
+sign-ins need you, **Sign In to All** appears above the list (see
+[Sign In to All](#sign-in-to-all)).
 
 **Sign In** opens your browser. The official AWS CLI owns the browser
 authentication.
@@ -125,7 +185,8 @@ An SSO sign-in's profiles are collapsed under its header. Click the profile
 count (for example **6 profiles**) to show or hide them. TerminalDB remembers
 the choice for each sign-in. While the profiles are hidden, the header still
 reports problems in orange, for example "1 profile needs attention". A console
-sign-in has the same header and no profile count, because it has one profile.
+sign-in has the same header and no profile count. A second profile name for
+the same console login is listed under it.
 
 Profiles that do not belong to a sign-in on this Mac, such as profiles
 received from another Mac, are listed under **Other profiles**.
@@ -166,18 +227,26 @@ new full-length SSO session.
 
 ## Profiles
 
-Expand a sign-in to see its profiles. Each profile row shows the profile
-name, its account and role, and one status line. Where access comes from is
-named only when it is not simply this Mac's own profile: **Shared from This
-Mac**, or **From** followed by the providing Mac's name.
+Expand a sign-in to see its profiles. Rows are compact. A healthy profile is
+one line: the profile name, its account and role, and its status at the right.
+A profile with something to tell you or something to do takes a second line
+for the message, with its button beside it. Hold the pointer over any part of
+a row to read it in full when it is shortened.
+
+Where access comes from is named only when it is not simply this Mac's own
+profile. A profile this Mac shares carries a small **Shared from This Mac**
+marker at the right of its first line. A received profile reads **From**
+followed by the providing Mac's name, next to its account and role.
+
+Every profile name in your configuration has its own row, including two names
+that use the same account and role. Their status and sharing are the same,
+because they are the same access, and each name's tooltip names the other.
+**Edit…** and **Delete Profile…** act on the name of the row you chose.
 
 Common status lines:
 
-- **Ready**: the access works.
-- **Ready · Renews automatically**: this Mac shares the profile and keeps it
-  renewed.
-- **Ready · Updates automatically when connected**: the profile uses access
-  shared from another Mac.
+- **Ready**: the access works. For a profile this Mac shares, or one received
+  from another Mac, the tooltip says how it is kept renewed.
 - **Checking…**: a check is queued or running.
 - **Checked after sign-in**: the sign-in is signed out and this profile has
   not been checked. TerminalDB checks it once you sign in.
@@ -344,8 +413,10 @@ expires them.
   sign-ins and profiles on that Mac itself. See
   [Remote tabs](#remote-tabs).
 - **When the configuration is not safely writable.** **Add…** and the edit
-  and delete items are disabled, and their tooltip gives the reason, in these
-  cases: the folder of `~/.aws/config` is read-only or not a regular folder,
+  and delete items are disabled. The reason is written in orange beside
+  **Add…**, for example "The AWS configuration folder is read-only, so
+  TerminalDB cannot save changes to it.", and in the items' tooltips. This
+  happens in these cases: the folder of `~/.aws/config` is read-only or not a regular folder,
   the file is a link into a folder that is read-only or that other users can
   change, or the file is a link to a file that does not exist. Signing in,
   session length and sharing keep working.

@@ -11,10 +11,12 @@ authentication codes, or private account details.
   with Claude selected, the execution Mac named once, and the tab's account
   clearly selected. Choose another account and verify only that terminal's next
   Claude launch changes.
-- Click AWS. When the execution Mac has AWS sign-ins, a menu lists them with
-  Sign In or Reauthenticate each; choose Manage AWS Profiles… and the same
-  Accounts surface selects AWS. When it has none, the click opens Accounts
-  directly. Sign-ins are listed with their profiles collapsed under them, and
+- Click AWS. When the execution Mac has AWS sign-ins, a popover opens above
+  the item and lists them with Sign In, Reauthenticate or Cancel each; choose
+  Manage AWS Profiles… and the same Accounts surface selects AWS. When it has
+  none, the click opens Accounts directly. TerminalDB → AWS Sign-Ins… and
+  Control Command A open the same popover on the key window, and Escape
+  closes it. Sign-ins are listed with their profiles collapsed under them, and
   several ready profiles are shown independently. Opening this view never
   changes `AWS_PROFILE`, profile mappings, sharing choices, or another
   window's account selection.
