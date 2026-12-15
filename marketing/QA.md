@@ -243,16 +243,18 @@ Native capture outcomes:
 - Compared with the 0.6.5 captures: Accounts now opens beside the terminal
   with Claude and AWS pages instead of covering it, and the status bar shows
   an AWS item with the time left.
-- Recaptured after the Accounts pane fix: at the default window size the
-  Claude page shows Refresh Usage, Add Claude Account… and Sharing… whole in a
-  row pinned under the account list. The third account's usage line scrolls
-  beneath that row. The window was not enlarged.
+- Final recapture: at the default window size the Claude page shows all three
+  accounts with their usage lines, and Refresh Usage, Add Claude Account… and
+  Sharing… whole on one pinned line. The AWS page shows no success sentence at
+  the bottom, and the caption about times marked "about" is whole. The window
+  was not enlarged.
+- The capture instance ran in the app's background QA mode. It never came
+  forward: the frontmost app was the same before and after the run, and the
+  status bar popover stayed open for its capture while the app was inactive.
+  The inactive window look in the captures is expected.
 - The run does not write to the installed app's preferences. The expanded
   sign-ins preference in the installed app's domain read the same before and
   after the run, with the sign-in left expanded at quit.
-- Known blemish in the AWS capture: the top of one line of text shows through
-  just above the pinned status line at the bottom of the pane. It is the app's
-  layout at this window size, not the fixture.
 
 Visible browser outcomes (local preview, Chrome through Playwright):
 
