@@ -626,7 +626,7 @@ final class SharedAWSService {
                     }
                     let kept = self.cachedAccessClause(profileID: self.signInProfile, sessionKey: self.signInSessionKey)
                     self.cancelSignIn()
-                    self.say("AWS sign-in cancelled." + kept, attention: false); self.notify(); reply(["accepted": true])
+                    self.say("AWS sign-in canceled." + kept, attention: false); self.notify(); reply(["accepted": true])
                 case "aws.refresh":
                     if let id = payload["profileId"] as? String {
                         guard let source = self.document.sources[id] else { throw PeerFailure("Sign in on this Mac to renew this AWS profile.") }
@@ -4503,7 +4503,7 @@ enum SharedAWSServiceTests {
         try check(afterCancel["pendingSignIn"] == nil && afterCancel["signInProfile"] as? String == "" && profileIDs(afterCancel)["console cancelled"] == nil)
         try check(pendingEntries(afterCancel).isEmpty && titles(afterCancel) == titles(consoleAdded))
         // The note about the cancelled sign-in does not outlive the next action.
-        try check(afterCancel["phase"] as? String == "AWS sign-in cancelled." && afterCancel["phaseNeedsAttention"] as? Bool == false)
+        try check(afterCancel["phase"] as? String == "AWS sign-in canceled." && afterCancel["phaseNeedsAttention"] as? Bool == false)
         try check(try request("aws.session.configure", ["ssoSessionId": consoleID])["phase"] as? String == "")
         try check(try request("aws.catalog")["phase"] as? String == "")
         try check(try text() == afterConsole && (try pendingFiles()).isEmpty)

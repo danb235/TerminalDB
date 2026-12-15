@@ -17,11 +17,18 @@ NSUserDefaults *TerminalDBPreferences(void) {
             return;
         }
         // Real interactive QA keeps the production app's provider keys,
-        // permission settings and appearance preferences untouched.
-        NSString *domain = [NSString stringWithFormat:@"com.terminaldb.qa.%d", process.processIdentifier];
+        // permission settings and appearance preferences untouched. Its
+        // preferences live in a file of their own under the temporary
+        // directory, named by an absolute path, so a QA or self-test run
+        // writes nothing under the home folder. The folder goes at exit.
+        NSString *folder = [NSTemporaryDirectory() stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"terminaldb-qa-preferences-%d", process.processIdentifier]];
+        [NSFileManager.defaultManager removeItemAtPath:folder error:nil];
+        [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES
+                                                 attributes:@{NSFilePosixPermissions: @0700} error:nil];
+        NSString *domain = [folder stringByAppendingPathComponent:@"com.terminaldb.qa"];
         preferences = [[NSUserDefaults alloc] initWithSuiteName:domain];
-        [preferences removePersistentDomainForName:domain];
-        atexit_b(^{ [preferences removePersistentDomainForName:domain]; });
+        atexit_b(^{ [NSFileManager.defaultManager removeItemAtPath:folder error:nil]; });
     });
     return preferences;
 }

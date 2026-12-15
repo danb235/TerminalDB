@@ -131,6 +131,29 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
     return label;
 }
 
+CGFloat ClaudeAccountTextScaleForTesting = 1.0;
+
+static NSButton *ClaudeAccountButton(NSString *title, id target, SEL action) {
+    NSButton *button = [NSButton buttonWithTitle:title target:target action:action];
+    if (ClaudeAccountTextScaleForTesting != 1.0) {
+        button.font = [NSFont systemFontOfSize:button.font.pointSize * ClaudeAccountTextScaleForTesting];
+    }
+    [button setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    return button;
+}
+
+// Every title either column of an account row can show. The columns take the
+// widest, measured from a real button, so no title truncates on a system
+// whose font is wider than the one the design was drawn with.
+CGFloat ClaudeAccountActionWidth(void) {
+    CGFloat width = 96;
+    for (NSString *title in @[@"Use", @"Sign In…", @"Renew…", @"Sharing…", @"Switching…", @"Details", @"Hide Details"]) {
+        NSButton *probe = ClaudeAccountButton(title, nil, NULL);
+        width = MAX(width, ceil(probe.fittingSize.width));
+    }
+    return width;
+}
+
 // Row objects and their action buttons survive account/usage publications.
 // Only disclosure contents change when their rendered values actually change.
 @interface ClaudeAccountRow : NSView
@@ -166,9 +189,10 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
     _selected = ClaudeAccountLabel(12, NSFontWeightMedium, theme.statusBarActiveForeground);
     _selected.stringValue = @"Selected";
     _selected.alignment = NSTextAlignmentCenter;
-    _use = [NSButton buttonWithTitle:@"Use" target:target action:@selector(selectProfileFromUsageCard:)];
+    _use = ClaudeAccountButton(@"Use", target, @selector(selectProfileFromUsageCard:));
     _use.identifier = identifier;
-    _details = [NSButton buttonWithTitle:@"Details" target:target action:@selector(toggleUsageDetails:)];
+    _details = ClaudeAccountButton(@"Details", target, @selector(toggleUsageDetails:));
+    CGFloat actionWidth = ClaudeAccountActionWidth();
     _details.identifier = identifier;
     NSStackView *identity = ClaudeStack(@[_name, _identity], YES, 4);
     [identity setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
@@ -184,12 +208,12 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
         [identity.trailingAnchor constraintEqualToAnchor:_primarySlot.leadingAnchor constant:-12],
         [identity.topAnchor constraintEqualToAnchor:heading.topAnchor],
         [identity.bottomAnchor constraintEqualToAnchor:heading.bottomAnchor],
-        [_primarySlot.widthAnchor constraintEqualToConstant:96],
+        [_primarySlot.widthAnchor constraintEqualToConstant:actionWidth],
         [_primarySlot.heightAnchor constraintEqualToConstant:32],
         [_primarySlot.centerYAnchor constraintEqualToAnchor:heading.centerYAnchor],
         [_primarySlot.trailingAnchor constraintEqualToAnchor:_details.leadingAnchor constant:-12],
         [_details.trailingAnchor constraintEqualToAnchor:heading.trailingAnchor],
-        [_details.widthAnchor constraintEqualToConstant:96],
+        [_details.widthAnchor constraintEqualToConstant:actionWidth],
         [_details.heightAnchor constraintEqualToConstant:32],
         [_details.centerYAnchor constraintEqualToAnchor:heading.centerYAnchor],
         [_use.leadingAnchor constraintEqualToAnchor:_primarySlot.leadingAnchor],
@@ -203,9 +227,9 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
     _disclosure = ClaudeStack(@[], YES, 8);
     _freshness = ClaudeAccountLabel(12, NSFontWeightRegular, theme.statusBarActiveForeground);
     _usageDetails = ClaudeAccountLabel(12, NSFontWeightRegular, theme.terminalForeground);
-    _share = [NSButton buttonWithTitle:@"Share Sign-In…" target:target action:@selector(shareSignInFromUsageCard:)];
+    _share = ClaudeAccountButton(@"Share Sign-In…", target, @selector(shareSignInFromUsageCard:));
     _share.identifier = identifier;
-    _remove = [NSButton buttonWithTitle:@"Remove…" target:target action:@selector(removeProfileFromUsageCard:)];
+    _remove = ClaudeAccountButton(@"Remove…", target, @selector(removeProfileFromUsageCard:));
     _remove.identifier = identifier;
     _detailActions = ClaudeStack(@[_share, _remove], NO, 12);
     for (NSView *view in @[_freshness, _usageDetails, _detailActions]) {
@@ -352,6 +376,9 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
 @end
 
 @implementation ClaudeStatusBar
+
+// One Sign In to All run for this Mac, shared with the Accounts page.
+- (TDBAWSSignInChain *)awsChain { return _awsChain ?: TDBAWSSignInChain.shared; }
 @synthesize usagePanelDismissHandler = _usagePanelDismissHandler;
 @synthesize accountWorkstationName = _accountWorkstationName;
 
@@ -640,8 +667,8 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
 - (void)signInToAllAWS {
     [self updateAWSLabel];
     if (![self canSignInToAllAWS]) return;
-    if (!self.awsChain) self.awsChain = [[TDBAWSSignInChain alloc] init];
     [self.awsChain beginWithFooter:self.awsFooter];
+    self.awsChain.owner = self;
     [self updateAWSLabel];
 }
 
@@ -691,7 +718,9 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
     // A Sign In to All run moves on when the status shows the last one is over.
     NSDictionary *next = nil;
     if (self.awsChain.isRunning) {
-        if (!self.awsSignInLocal) [self.awsChain cancel];
+        // The run is shared by every window and the Accounts page. A tab
+        // that is not on this Mac ends only a run it started itself.
+        if (!self.awsSignInLocal) { if (self.awsChain.owner == self) [self.awsChain cancel]; }
         else next = [self.awsChain advanceWithFooter:footer now:now];
     }
     if ([self awsPopoverOpen]) {
@@ -1079,10 +1108,10 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
     self.usageEmpty.stringValue = @"No Claude accounts yet. Add an account when you want to use Claude Code.\nClaude is optional; your terminal is ready to use.";
     self.usageRows = ClaudeStack(@[], YES, 0);
     self.usageAccountRows = [NSMutableDictionary dictionary];
-    self.usageRefreshButton = [NSButton buttonWithTitle:@"Refresh Usage" target:self action:@selector(refreshUsageWindow:)];
-    NSButton *add = [NSButton buttonWithTitle:@"Add Claude Account…" target:self action:@selector(addProfileFromStatusMenu:)];
-    NSButton *sync = [NSButton buttonWithTitle:@"Sharing…" target:self action:@selector(showAccountSync:)];
-    self.usageDoneButton = [NSButton buttonWithTitle:@"Done" target:self action:@selector(dismissUsagePanel:)];
+    self.usageRefreshButton = ClaudeAccountButton(@"Refresh Usage", self, @selector(refreshUsageWindow:));
+    NSButton *add = ClaudeAccountButton(@"Add Claude Account…", self, @selector(addProfileFromStatusMenu:));
+    NSButton *sync = ClaudeAccountButton(@"Sharing…", self, @selector(showAccountSync:));
+    self.usageDoneButton = ClaudeAccountButton(@"Done", self, @selector(dismissUsagePanel:));
     self.usageDoneButton.keyEquivalent = @"\e"; self.usageDoneButton.keyEquivalentModifierMask = 0;
     self.usageFooterLeading = ClaudeStack(@[self.usageRefreshButton, add], NO, 12);
     self.usageFooterTrailing = ClaudeStack(@[sync, self.usageDoneButton], NO, 12);
@@ -2882,7 +2911,8 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
             NSRect details = [accountRow.details.superview convertRect:[accountRow.details alignmentRectForFrame:accountRow.details.frame] toView:bar.usagePanelView];
             NSRect name = [accountRow.name.superview convertRect:[accountRow.name alignmentRectForFrame:accountRow.name.frame] toView:bar.usagePanelView];
             NSRect identity = [accountRow.identity.superview convertRect:[accountRow.identity alignmentRectForFrame:accountRow.identity.frame] toView:bar.usagePanelView];
-            accountColumns &= fabs(NSWidth(primary) - 96) < 1 && fabs(NSWidth(details) - 96) < 1;
+            // Both columns are as wide as the widest title they can show.
+            accountColumns &= fabs(NSWidth(primary) - ClaudeAccountActionWidth()) < 1 && fabs(NSWidth(details) - ClaudeAccountActionWidth()) < 1 && ClaudeAccountActionWidth() >= 96;
             accountColumns &= NSWidth(name) >= 200 && NSWidth(identity) >= 200 && NSMaxX(name) <= NSMinX(primary) - 11 && NSMaxX(identity) <= NSMinX(primary) - 11;
             accountColumns &= NSMaxX(primary) <= NSMinX(details) - 11 && NSMaxX(details) <= width.doubleValue - 23;
             accountColumns &= [accountRow.use.identifier isEqual:profile.identifier] && [accountRow.details.identifier isEqual:profile.identifier];

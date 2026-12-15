@@ -474,8 +474,24 @@ public final class TDBAWSFooterPresentation: NSObject {
 // Sign In to All: the service runs one browser sign-in at a time, so this
 // starts each sign-in that needs it in turn. It is driven only by footer
 // presentations and the clock, which keeps it testable without a service.
+//
+// There is one run for this Mac (`shared`), whoever starts it: the footer
+// popover, the app menu or the Accounts page. Each of them shows the same
+// run, in the same order, and any of them may move it on.
 @objc(TDBAWSSignInChain)
 public final class TDBAWSSignInChain: NSObject {
+    @objc public static let shared = TDBAWSSignInChain()
+    /// Posted, with the chain as its object, whenever the run starts, moves
+    /// to another sign-in or ends.
+    @objc public static let didChangeNotification = Notification.Name("TDBAWSSignInChainDidChange")
+    /// Who started the run. Only the owner ends it for its own reasons, such
+    /// as its tab no longer being on this Mac.
+    @objc public weak var owner: AnyObject?
+    /// How many sign-ins the run began with, and which one it is on (from 1).
+    @objc public private(set) var total = 0
+    @objc public var position: Int { current == nil ? 0 : max(1, total - queue.count) }
+    private func changed() { NotificationCenter.default.post(name: Self.didChangeNotification, object: self) }
+
     // How long a started sign-in may go unseen before the chain moves on.
     static let startTimeout: Double = 20
 
@@ -494,12 +510,28 @@ public final class TDBAWSSignInChain: NSObject {
 
     /// Queues every sign-in that needs a sign-in, in the order shown.
     @objc(beginWithFooter:) public func begin(_ footer: NSDictionary) {
-        cancel()
+        reset()
         queue = Self.rows(footer).filter { $0["needsSignIn"] as? Bool == true }.compactMap { $0["id"] as? String }
+        total = queue.count
+        changed()
+    }
+
+    /// The sign-in the run is on was refused: the next advance moves on.
+    @objc public func skipCurrent() {
+        guard current != nil else { return }
+        current = nil; seen = false
+        if queue.isEmpty { total = 0; owner = nil }
+        changed()
     }
 
     /// Stops the chain. A sign-in already open in the browser is not touched.
-    @objc public func cancel() { queue = []; current = nil; seen = false; startedAt = 0 }
+    @objc public func cancel() {
+        let ran = isRunning
+        reset()
+        if ran { changed() }
+    }
+
+    private func reset() { queue = []; current = nil; seen = false; startedAt = 0; total = 0; owner = nil }
 
     /// Call with every new presentation. Returns the next request to send,
     /// `{operation, payload, signIn}`, or nil when there is nothing to do yet.
@@ -518,6 +550,8 @@ public final class TDBAWSSignInChain: NSObject {
             let pending = phase != nil && row(id)?["needsSignIn"] as? Bool == true
             if !seen && pending && clock - startedAt < Self.startTimeout && clock >= startedAt { return nil }
             current = nil; seen = false
+            if queue.isEmpty { total = 0; owner = nil }
+            changed()
         }
         // Another sign-in is open in the browser. The service would refuse a second.
         guard !rows.contains(where: { $0["phase"] as? String == "signingIn" }) else { return nil }
@@ -525,8 +559,11 @@ public final class TDBAWSSignInChain: NSObject {
             let id = queue.removeFirst()
             guard let next = row(id), next["needsSignIn"] as? Bool == true, let payload = next["start"] as? [String: Any], !payload.isEmpty else { continue }
             current = id; startedAt = clock; seen = false
+            changed()
             return ["operation": TDBAWSFooterPresentation.startOperation, "payload": payload, "signIn": id] as NSDictionary
         }
+        // Nothing left that still needs a sign-in.
+        total = 0; owner = nil; changed()
         return nil
     }
 }

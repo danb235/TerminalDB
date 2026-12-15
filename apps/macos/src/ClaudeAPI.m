@@ -408,7 +408,7 @@ static NSArray<NSDictionary *> *ClaudeAPIValidModels(id saved) {
     }
     [self.task terminate];
     [self finishWithError:
-        ClaudeError(NSUserCancelledError, @"Claude request cancelled.")];
+        ClaudeError(NSUserCancelledError, @"Claude request canceled.")];
 }
 
 - (void)finishWithError:(NSError *)error {
@@ -1269,7 +1269,7 @@ static NSArray<NSDictionary *> *ClaudeAPIValidModels(id saved) {
     if (self.finished) return;
     [self.task cancel];
     [self finishWithError:ClaudeError(NSUserCancelledError,
-                                      @"Claude request cancelled.")];
+                                      @"Claude request canceled.")];
 }
 
 - (void)URLSession:(NSURLSession *)session

@@ -501,14 +501,14 @@ public final class TDBPeerAgent: NSObject, NetServiceBrowserDelegate, NetService
         }
         let endpoints = peer.endpoints.sorted { priority($0) < priority($1) }
         func attempt(_ remaining: ArraySlice<PeerEndpoint>) {
-            guard !cancelled() else { completion(.failure(PeerFailure("Connection cancelled."))); return }
+            guard !cancelled() else { completion(.failure(PeerFailure("Connection canceled."))); return }
             guard let endpoint = remaining.first else {
                 completion(.failure(PeerFailure("The workstation is unreachable. Connect your LAN or VPN and check its saved internal address."))); return
             }
             network.connect(endpoint: endpoint, expected: peerID, pairing: false) { result in
                 switch result {
                 case .success(let link):
-                    if cancelled() { link.close(); completion(.failure(PeerFailure("Connection cancelled."))); return }
+                    if cancelled() { link.close(); completion(.failure(PeerFailure("Connection canceled."))); return }
                     self.track(link); completion(.success(link))
                 case .failure: attempt(remaining.dropFirst())
                 }
