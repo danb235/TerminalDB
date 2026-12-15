@@ -439,7 +439,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
                         let actionRect = rect(action)
                         try check(nameRect.maxX <= actionRect.minX - 8 && identityRect.maxX <= actionRect.minX - 8 && stateRect.maxX <= actionRect.minX - 8 && actionRect.maxX <= moreRect.minX - 4, "action column geometry at width \(width)")
                         try check(columnX.map { abs($0 - actionRect.maxX) < 1 } ?? true, "actions align at width \(width)")
-                        try check(action.fittingSize.width <= actionRect.width + 1, "the button title fits at width \(width): " + action.title)
+                        try check(action.fittingSize.width <= actionRect.width + 1, "the button title fits at width \(width): " + action.title + " needs \(action.fittingSize.width) intrinsic \(action.intrinsicContentSize.width) has \(actionRect.width) frame \(action.frame.width) insets \(action.alignmentRectInsets.left + action.alignmentRectInsets.right) size \(action.controlSize.rawValue) font \(action.font?.pointSize ?? 0)")
                         try check(abs(actionRect.midY - (rowRect.maxY - 37)) < 2, "buttons sit at the same height in headers and rows at width \(width)")
                         columnX = actionRect.maxX
                     } else if !more.isHidden {
