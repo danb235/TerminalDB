@@ -195,9 +195,16 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
     @objc public static func runInterfaceSelfTests() -> Bool {
         guard Thread.isMainThread else { return false }
         var checks = 0
+        var failed = 0
+        let keepGoing: Bool = ProcessInfo.processInfo.environment["TERMINALDB_SELFTEST_KEEP_GOING"] == "1"
         do {
+            // With TERMINALDB_SELFTEST_KEEP_GOING=1 a failed check is reported and
+            // the run goes on, so one run on another system lists every failure.
             func check(_ condition: Bool, _ detail: String) throws {
-                guard condition else { throw PeerFailure("AWS interface: " + detail) }; checks += 1
+                if condition { checks += 1; return }
+                guard keepGoing else { throw PeerFailure("AWS interface: " + detail) }
+                failed += 1
+                FileHandle.standardError.write(Data(("AWS interface regression failed: " + detail + "\n").utf8))
             }
             func object(_ profile: AWSProfileDescriptor) throws -> [String: Any] {
                 try JSONSerialization.jsonObject(with: JSONEncoder().encode(profile)) as! [String: Any]
@@ -1660,6 +1667,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             invalidRemote.applyStatusSnapshot(["catalog": base, "state": "ready"])
             try check(invalidRemote.catalog.isEmpty && !invalidRemote.clientMatchesWorkstation, "a remote view never falls back to an empty local workstation identity")
 
+            guard failed == 0 else { return false }
             print("AWS interface layout checks passed: \(checks)")
             return true
         } catch {
