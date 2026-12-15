@@ -265,6 +265,26 @@ enum AWSProfilePresentationTests {
             try check(entry.text == text && entry.unit == unit && AWSSignInPresentation.customDuration(entry.text, unit: entry.unit).seconds == seconds)
         }
 
+        // The status line is shown by what the sign-ins say, not by its words.
+        func fixtureSignIn(_ state: String, signedInAt: Double? = nil) -> AWSSignInPresentation {
+            var value: [String: Any] = ["id": "fixture", "kind": "sso", "name": "fixture", "state": state, "profileIds": ["p"]]
+            if let signedInAt { value["signedInAt"] = signedInAt; value["expectedEnd"] = signedInAt + 8 * 3600 }
+            return AWSSignInPresentation.signIns(catalog: ["signIns": [value]])![0]
+        }
+        let lineNow = Date(timeIntervalSince1970: 1_800_000_000), stamp = lineNow.timeIntervalSince1970
+        let lineOut = fixtureSignIn("signedOut"), inEarlier = fixtureSignIn("signedIn", signedInAt: stamp - 3600), inLater = fixtureSignIn("signedIn", signedInAt: stamp - 10)
+        func line(_ phase: String, _ before: AWSSignInPresentation?, _ after: AWSSignInPresentation?, all: [AWSSignInPresentation] = []) -> AWSStatusLine {
+            AWSSignInPresentation.statusLine(phase: phase, attempt: before.map { ($0, after) }, signIns: all, now: lineNow)
+        }
+        // A problem word in a healthy state is not a problem.
+        try check(!line("No failed checks remain. Nothing was denied.", lineOut, inLater).needsAttention && line("AWS sign-in failed.", lineOut, inLater).shown.isEmpty)
+        try check(!line("AWS sign-in failed. Try again.", nil, nil, all: [inLater]).needsAttention)
+        // A cheerful sentence about a sign-in that did not sign in is one.
+        try check(line("All done.", lineOut, lineOut).needsAttention && line("All done.", lineOut, lineOut).shown == "All done.")
+        try check(line("SSO session signed in.", inEarlier, inEarlier).needsAttention && !line("SSO session signed in.", inEarlier, inLater).needsAttention)
+        try check(line("Signed in.", nil, nil, all: [inLater, lineOut]).needsAttention && line("Signed in.", lineOut, nil).needsAttention)
+        try check(!line("Finish in your browser.", lineOut, fixtureSignIn("signingIn")).needsAttention && !line("", lineOut, lineOut).needsAttention && line("", lineOut, lineOut).shown.isEmpty)
+
         // Disclosure: collapsed until chosen, remembered per sign-in.
         let store = AWSSignInDisclosureStore.memory()
         try check(!store.isExpanded("one"))
