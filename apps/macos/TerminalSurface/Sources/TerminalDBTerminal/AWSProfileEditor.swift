@@ -257,6 +257,36 @@ struct AWSSignInWait {
 
 // A profile name field that never clips silently: it scrolls while it is being
 // edited, shows an ellipsis otherwise, and carries the whole value as its tooltip.
+// A wrapping label with a fixed width. Its height always comes from its own
+// cell at the width it was laid out with, so it fits on every system font.
+final class AWSEditorWrapLabel: NSTextField {
+    private var fixedWidth: CGFloat = 0
+    private var measuredWidth: CGFloat = -1
+    private var widthConstraint: NSLayoutConstraint?
+    func fix(width: CGFloat) {
+        fixedWidth = width
+        if let widthConstraint { widthConstraint.constant = width } else {
+            let constraint: NSLayoutConstraint = widthAnchor.constraint(equalToConstant: width)
+            constraint.isActive = true; widthConstraint = constraint
+        }
+        cell?.wraps = true; cell?.isScrollable = false; maximumNumberOfLines = 0
+        setContentHuggingPriority(.required, for: .vertical); setContentCompressionResistancePriority(.required, for: .vertical)
+        invalidateIntrinsicContentSize()
+    }
+    override var stringValue: String { didSet { invalidateIntrinsicContentSize() } }
+    override var font: NSFont? { didSet { invalidateIntrinsicContentSize() } }
+    override var intrinsicContentSize: NSSize {
+        guard fixedWidth > 0, let cell else { return super.intrinsicContentSize }
+        let width: CGFloat = bounds.width > 1 ? bounds.width : fixedWidth
+        let needed: NSSize = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 10_000))
+        return NSSize(width: fixedWidth, height: ceil(needed.height))
+    }
+    override func layout() {
+        super.layout()
+        if abs(bounds.width - measuredWidth) > 0.25 { measuredWidth = bounds.width; invalidateIntrinsicContentSize() }
+    }
+}
+
 final class AWSEditorNameField: NSTextField {
     override var stringValue: String { didSet { toolTip = stringValue; if wrapsWholeValue { invalidateIntrinsicContentSize() } } }
     // In the Add Profiles list a name wraps onto more lines instead of
@@ -271,14 +301,25 @@ final class AWSEditorNameField: NSTextField {
         setContentHuggingPriority(.required, for: .vertical); setContentCompressionResistancePriority(.required, for: .vertical)
     }
     // Measured from the text being typed, which the cell does not hold until editing ends.
+    // The cell measures itself at the width the field was laid out with.
     var wrappedHeight: CGFloat {
         guard let cell else { return 0 }
-        let measure = cell.copy() as? NSTextFieldCell ?? NSTextFieldCell()
-        measure.stringValue = (currentEditor()?.string ?? stringValue).isEmpty ? "x" : (currentEditor()?.string ?? stringValue)
-        return ceil(measure.cellSize(forBounds: NSRect(x: 0, y: 0, width: wrapWidth, height: 10_000)).height)
+        let measure: NSTextFieldCell = cell.copy() as? NSTextFieldCell ?? NSTextFieldCell()
+        let typed: String = currentEditor()?.string ?? stringValue
+        measure.stringValue = typed.isEmpty ? "x" : typed
+        let width: CGFloat = bounds.width > 1 ? bounds.width : wrapWidth
+        let needed: NSSize = measure.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 10_000))
+        return ceil(needed.height)
     }
+    private var measuredWidth: CGFloat = -1
+    override var font: NSFont? { didSet { if wrapsWholeValue { invalidateIntrinsicContentSize() } } }
     override var intrinsicContentSize: NSSize {
         wrapsWholeValue ? NSSize(width: wrapWidth, height: wrappedHeight) : super.intrinsicContentSize
+    }
+    override func layout() {
+        super.layout()
+        guard wrapsWholeValue, abs(bounds.width - measuredWidth) > 0.25 else { return }
+        measuredWidth = bounds.width; invalidateIntrinsicContentSize()
     }
     func showsWholeValue(editing: Bool) {
         guard !wrapsWholeValue else { return }
@@ -417,15 +458,33 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
     private(set) weak var focusedErrorField: NSTextField?
     private var identityRow: NSGridRow?
 
+    // Tests set this above 1 to stand in for a system whose font is wider or
+    // taller, as on earlier versions of macOS. Every control's text is drawn
+    // larger by that factor, and nothing may clip or overlap.
+    static var textScaleForTesting: CGFloat = 1
+    private let scaled: NSHashTable<NSView> = NSHashTable<NSView>.weakObjects()
+    private func applyTextScale() {
+        let factor: CGFloat = Self.textScaleForTesting
+        guard factor != 1 else { return }
+        var pending: [NSView] = [root]
+        while let view = pending.popLast() {
+            pending.append(contentsOf: view.subviews)
+            guard let control = view as? NSControl, !scaled.contains(control), let font = control.font else { continue }
+            scaled.add(control)
+            control.font = NSFont(descriptor: font.fontDescriptor, size: font.pointSize * factor) ?? font
+        }
+    }
+
     private static let width: CGFloat = 440
     private static let inner: CGFloat = 400
-    private static let fieldWidth: CGFloat = 276
+    private static let fieldWidth: CGFloat = 256
+    private static let listWidth: CGFloat = 366
 
     private let root = NSStackView()
     private let heading = NSTextField(labelWithString: "")
     private let body = NSStackView()
     private let spinner = NSProgressIndicator()
-    let message = NSTextField(wrappingLabelWithString: "")
+    let message = AWSEditorWrapLabel(wrappingLabelWithString: "")
     let primary = NSButton(title: "Continue", target: nil, action: nil)
     let cancel = NSButton(title: "Cancel", target: nil, action: nil)
     let back = NSButton(title: "Back", target: nil, action: nil)
@@ -437,10 +496,10 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
     let signInNameField = AWSEditorNameField(string: "")
     let consoleNameField = AWSEditorNameField(string: "")
     let consoleRegionBox = NSComboBox()
-    let waitingLabel = NSTextField(wrappingLabelWithString: "")
-    let waitingDetail = NSTextField(wrappingLabelWithString: "")
+    let waitingLabel = AWSEditorWrapLabel(wrappingLabelWithString: "")
+    let waitingDetail = AWSEditorWrapLabel(wrappingLabelWithString: "")
     private let waitingSpinner = NSProgressIndicator()
-    let directoryStatus = NSTextField(wrappingLabelWithString: "")
+    let directoryStatus = AWSEditorWrapLabel(wrappingLabelWithString: "")
     let filterField = NSSearchField()
     let selectAll = NSButton(title: "Select All", target: nil, action: nil)
     let selectNone = NSButton(title: "Select None", target: nil, action: nil)
@@ -454,9 +513,9 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
     let roleField = AWSEditorNameField(string: "")
     let accountPopup = NSPopUpButton()
     let rolePopup = NSPopUpButton()
-    let identityHint = NSTextField(wrappingLabelWithString: "")
-    let sharingWarning = NSTextField(wrappingLabelWithString: "")
-    let directoryNote = NSTextField(wrappingLabelWithString: "")
+    let identityHint = AWSEditorWrapLabel(wrappingLabelWithString: "")
+    let sharingWarning = AWSEditorWrapLabel(wrappingLabelWithString: "")
+    let directoryNote = AWSEditorWrapLabel(wrappingLabelWithString: "")
     let loadAgain = NSButton(title: "Load Again", target: nil, action: nil)
 
     init(host: Host) {
@@ -468,7 +527,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         heading.font = .boldSystemFont(ofSize: 14); heading.lineBreakMode = .byTruncatingMiddle
         heading.identifier = .init("aws-editor-heading"); heading.setAccessibilityIdentifier("aws-editor-heading")
         body.orientation = .vertical; body.alignment = .leading; body.spacing = 10
-        message.font = .systemFont(ofSize: NSFont.smallSystemFontSize); message.preferredMaxLayoutWidth = Self.inner
+        message.font = .systemFont(ofSize: NSFont.smallSystemFontSize); message.fix(width: Self.inner)
         message.isSelectable = true
         message.identifier = .init("aws-editor-message"); message.setAccessibilityIdentifier("aws-editor-message")
         message.setAccessibilityLabel("AWS setup message")
@@ -483,10 +542,10 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         back.target = self; back.action = #selector(backClicked(_:)); back.setAccessibilityLabel("Back to the previous step")
         let spacer = NSView(); spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         let buttons = NSStackView(views: [back, spinner, spacer, cancel, primary]); buttons.orientation = .horizontal; buttons.spacing = 8
-        sharingWarning.font = .systemFont(ofSize: NSFont.smallSystemFontSize); sharingWarning.preferredMaxLayoutWidth = Self.inner
+        sharingWarning.font = .systemFont(ofSize: NSFont.smallSystemFontSize); sharingWarning.fix(width: Self.inner)
         sharingWarning.textColor = .systemOrange; sharingWarning.isHidden = true
         sharingWarning.identifier = .init("aws-editor-sharing-warning"); sharingWarning.setAccessibilityIdentifier("aws-editor-sharing-warning")
-        directoryNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize); directoryNote.preferredMaxLayoutWidth = Self.inner - 110
+        directoryNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize); directoryNote.fix(width: Self.inner - 130)
         directoryNote.textColor = .systemOrange
         directoryNote.identifier = .init("aws-editor-directory-note"); directoryNote.setAccessibilityIdentifier("aws-editor-directory-note")
         loadAgain.target = self; loadAgain.action = #selector(loadAgainClicked(_:)); loadAgain.controlSize = .small; loadAgain.bezelStyle = .rounded
@@ -529,14 +588,14 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         popup(aliasPopup, "Profile to edit", "aws-editor-alias", #selector(aliasChosen(_:)))
         popup(accountPopup, "Account", "aws-editor-account", #selector(accountChosen(_:)))
         popup(rolePopup, "Role", "aws-editor-role", #selector(roleChosen(_:)))
-        regionBox(profilesRegionBox, "Default Region for the added profiles", "aws-editor-profiles-region", width: 150)
+        regionBox(profilesRegionBox, "Default Region for the added profiles", "aws-editor-profiles-region", width: Self.fieldWidth)
 
-        for label in [waitingLabel, waitingDetail, directoryStatus] { label.preferredMaxLayoutWidth = Self.inner - 28 }
+        for label in [waitingLabel, waitingDetail, directoryStatus] { label.fix(width: Self.inner - 28) }
         waitingDetail.font = .systemFont(ofSize: NSFont.smallSystemFontSize); waitingDetail.textColor = .secondaryLabelColor
         waitingLabel.identifier = .init("aws-editor-waiting"); waitingLabel.setAccessibilityIdentifier("aws-editor-waiting")
         directoryStatus.identifier = .init("aws-editor-directory-status"); directoryStatus.setAccessibilityIdentifier("aws-editor-directory-status")
         identityHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize); identityHint.textColor = .secondaryLabelColor
-        identityHint.preferredMaxLayoutWidth = Self.fieldWidth
+        identityHint.fix(width: Self.fieldWidth)
         filterField.delegate = self; filterField.placeholderString = "Filter accounts and roles"
         filterField.setAccessibilityLabel("Filter accounts and roles")
         filterField.identifier = .init("aws-editor-filter"); filterField.setAccessibilityIdentifier("aws-editor-filter")
@@ -809,7 +868,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         let value = NSTextField(labelWithString: text); value.alignment = .right; return value
     }
     private func note(_ text: String, width: CGFloat = AWSProfileEditor.inner, small: Bool = true) -> NSTextField {
-        let value = NSTextField(wrappingLabelWithString: text); value.preferredMaxLayoutWidth = width
+        let value = AWSEditorWrapLabel(wrappingLabelWithString: text); value.fix(width: width)
         if small { value.font = .systemFont(ofSize: NSFont.smallSystemFontSize); value.textColor = .secondaryLabelColor }
         return value
     }
@@ -887,6 +946,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
             applyDirectoryChoices()
         }
         if step != .waiting { waitingSpinner.stopAnimation(nil) }
+        applyTextScale()
         validate()
         focus()
     }
@@ -909,7 +969,8 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
 
     private func resize() {
         guard let sheet else { return }
-        root.layoutSubtreeIfNeeded()
+        // Twice: a wrapping label learns its width in the first pass and its height in the second.
+        root.layoutSubtreeIfNeeded(); root.needsLayout = true; root.layoutSubtreeIfNeeded()
         let size = NSSize(width: Self.width, height: ceil(root.fittingSize.height))
         var frame = sheet.frame
         let wanted = sheet.frameRect(forContentRect: NSRect(origin: .zero, size: size)).size
@@ -1373,23 +1434,24 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         for view in directoryList.arrangedSubviews { directoryList.removeArrangedSubview(view); view.removeFromSuperview() }
         pairRows = []; directoryHeaders = []; unavailableNotes = []
         for account in directory.accounts {
-            let title = NSMutableAttributedString(string: account.name, attributes: [.font: NSFont.boldSystemFont(ofSize: 12), .foregroundColor: NSColor.labelColor])
+            let factor: CGFloat = Self.textScaleForTesting
+            let title = NSMutableAttributedString(string: account.name, attributes: [.font: NSFont.boldSystemFont(ofSize: 12 * factor), .foregroundColor: NSColor.labelColor])
             let detail = [account.name == account.id ? "" : account.id, account.email].filter { !$0.isEmpty }.joined(separator: " · ")
             if !detail.isEmpty {
-                title.append(NSAttributedString(string: "  " + detail, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
+                title.append(NSAttributedString(string: "  " + detail, attributes: [.font: NSFont.systemFont(ofSize: 11 * factor), .foregroundColor: NSColor.secondaryLabelColor]))
             }
-            let header = NSTextField(labelWithAttributedString: title); header.lineBreakMode = .byTruncatingTail
-            header.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            // A long account name wraps inside the list, so all of it can be read.
+            let header = AWSEditorWrapLabel(labelWithAttributedString: title)
+            header.cell?.lineBreakMode = .byWordWrapping; header.fix(width: Self.listWidth); scaled.add(header)
             header.identifier = .init("aws-editor-account-header"); header.setAccessibilityIdentifier("aws-editor-account-header")
             header.setAccessibilityLabel("Account " + account.name + ", " + account.id)
             header.toolTip = [account.name, detail].filter { !$0.isEmpty }.joined(separator: " · ")
             directoryList.addArrangedSubview(header)
-            header.widthAnchor.constraint(lessThanOrEqualTo: directoryList.widthAnchor, constant: -16).isActive = true
             if !directoryHeaders.isEmpty { directoryList.setCustomSpacing(10, after: directoryList.arrangedSubviews[directoryList.arrangedSubviews.count - 2]) }
             directoryHeaders.append((header, account.id))
             if account.rolesUnavailable {
-                let missing = NSTextField(labelWithString: "The roles for this account could not be loaded.")
-                missing.font = .systemFont(ofSize: 11); missing.textColor = .systemOrange; missing.lineBreakMode = .byTruncatingTail
+                let missing = AWSEditorWrapLabel(wrappingLabelWithString: "The roles for this account could not be loaded.")
+                missing.font = .systemFont(ofSize: 11); missing.textColor = .systemOrange; missing.fix(width: Self.listWidth - 12)
                 missing.identifier = .init("aws-editor-roles-unavailable"); missing.setAccessibilityIdentifier("aws-editor-roles-unavailable")
                 let line = NSStackView(views: [missing]); line.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 0)
                 directoryList.addArrangedSubview(line); unavailableNotes.append((line, account))
@@ -1450,8 +1512,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
                 filterField.setContentHuggingPriority(.init(1), for: .horizontal)
                 tools.widthAnchor.constraint(equalToConstant: Self.inner).isActive = true
             } else { filterField.removeFromSuperview() }
-            let region = NSStackView(views: [label("Default Region:"), profilesRegionBox, note("Optional. Applies to the profiles you add.", width: 150)])
-            region.orientation = .horizontal; region.spacing = 8; region.alignment = .centerY
+            let region: NSGridView = grid([("Default Region:", profilesRegionBox, "Optional. Applies to the profiles you add.")])
             views += [tools, directoryScroll]
             if directoryIncomplete {
                 directoryNote.stringValue = "This list is incomplete. AWS did not return every account or role."
