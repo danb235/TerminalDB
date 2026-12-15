@@ -2,6 +2,7 @@
 #import "TerminalProduct.h"
 
 #import "TerminalTheme.h"
+#import "TerminalDBTerminal-Swift.h"
 
 static NSString *TerminalProductSupportDirectory(void) {
     NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains(
@@ -1051,9 +1052,8 @@ static NSArray<NSDictionary *> *TerminalProductRunbookSteps(
         self.sectionControl.selectedSegment = section;
     }
     [self refresh];
-    [self showWindow:nil];
     [self.window center];
-    [self.window makeKeyAndOrderFront:nil];
+    [TDBActivation present:self.window];
 }
 
 - (void)prepareSection:(TerminalProductSection)section

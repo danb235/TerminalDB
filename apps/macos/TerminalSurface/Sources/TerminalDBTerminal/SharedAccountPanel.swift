@@ -198,7 +198,7 @@ public final class TDBSharedAccountPanel: NSObject, NSWindowDelegate {
     }
     private func button(_ title: String, _ action: Selector) -> NSButton { NSButton(title: title, target: self, action: action) }
     private func show() {
-        panel.center(); panel.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        panel.center(); TDBActivation.presentAndActivate(panel)
         client.connect { [weak self] _ in
             guard let self else { return }
             if self.syncing { self.refresh() }

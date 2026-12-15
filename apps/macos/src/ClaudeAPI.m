@@ -924,9 +924,8 @@ static NSArray<NSDictionary *> *ClaudeAPIValidModels(id saved) {
     self.panelPresented = NO;
     self.subscriptionStatus = status ?: @"No Claude Code account is selected.";
     [self reloadConfiguration];
-    [self showWindow:nil];
     [self.window center];
-    [self.window makeKeyAndOrderFront:nil];
+    [TDBActivation present:self.window];
     if ([self.configuration.chatProvider
             isEqualToString:ClaudeAIProviderAPI] &&
         self.keyField.stringValue.length > 0) {

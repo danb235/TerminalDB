@@ -23,9 +23,13 @@ public final class TDBSharedPreferences: NSObject {
     /// The domain a process with these arguments and environment must use.
     /// Anything that is not the installed app counts as a test run.
     static func domain(arguments: [String], environment: [String: String], bundleIdentifier: String?, processIdentifier: Int32) -> String {
-        let testing = environment["TERMINALDB_PEER_QA"] == "1" || arguments.contains(where: testingFlags.contains)
-            || !(bundleIdentifier ?? "").hasPrefix("com.terminaldb.")
+        let testing = isTesting(arguments: arguments, environment: environment) || !(bundleIdentifier ?? "").hasPrefix("com.terminaldb.")
         return testing ? "com.terminaldb.qa.\(processIdentifier)" : productionDomain
+    }
+
+    /// The app's own test of a QA run: a QA flag or the fixture variable.
+    static func isTesting(arguments: [String], environment: [String: String]) -> Bool {
+        environment["TERMINALDB_PEER_QA"] == "1" || arguments.contains(where: testingFlags.contains)
     }
 
     static var currentDomain: String {
