@@ -68,7 +68,7 @@ test: all
 
 test-ci: all
 	$(MAKE) test-surface
-	$(BIN) --self-test
+	TERMINALDB_SELFTEST_KEEP_GOING=1 $(BIN) --self-test
 	$(MAKE) qa-signature
 	$(MAKE) qa-icon
 	$(MAKE) qa-secrets

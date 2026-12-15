@@ -52,9 +52,16 @@ public final class TDBAWSProfileEditorTests: NSObject {
     @objc public static func runSelfTests() -> Bool {
         guard Thread.isMainThread else { return false }
         var checks = 0
+        var failed = 0
+        let keepGoing: Bool = ProcessInfo.processInfo.environment["TERMINALDB_SELFTEST_KEEP_GOING"] == "1"
         do {
+            // With TERMINALDB_SELFTEST_KEEP_GOING=1 a failed check is reported and
+            // the run goes on, so one run on another system lists every failure.
             func check(_ condition: Bool, _ detail: String) throws {
-                guard condition else { throw PeerFailure("AWS profile editor: " + detail) }; checks += 1
+                if condition { checks += 1; return }
+                guard keepGoing else { throw PeerFailure("AWS profile editor: " + detail) }
+                failed += 1
+                FileHandle.standardError.write(Data(("AWS profile editor regression failed: " + detail + "\n").utf8))
             }
             func same(_ a: [String: Any]?, _ b: [String: Any]) -> Bool { a.map { NSDictionary(dictionary: $0).isEqual(to: b) } ?? false }
             func object(_ profile: AWSProfileDescriptor) throws -> [String: Any] {
@@ -187,7 +194,9 @@ public final class TDBAWSProfileEditorTests: NSObject {
                 var placed: [(NSControl, NSRect)] = []
                 for view in allSubviews(content) where !view.isHiddenOrHasHiddenAncestor {
                     guard let control = view as? NSControl, !(control is NSScroller) else { continue }
-                    var frame = control.convert(control.bounds, to: content)
+                    // Alignment rects: on macOS 15 and earlier a button's frame is wider
+                    // than what it draws, and neighbouring frames overlap by design.
+                    var frame = control.convert(control.alignmentRect(forFrame: control.bounds), to: content)
                     // Rows scrolled out of view are not on screen: compare only what the list shows.
                     if let clip = control.enclosingScrollView?.contentView { frame = frame.intersection(clip.convert(clip.bounds, to: content)) }
                     if frame.isNull || frame.isEmpty { continue }
@@ -816,6 +825,7 @@ public final class TDBAWSProfileEditorTests: NSObject {
             try check(editor.sharingWarning.isHidden, "the duplicate warning clears with the change")
             editor.close()
 
+            guard failed == 0 else { return false }
             print("AWS profile editor checks passed: \(checks)")
             return true
         } catch {
