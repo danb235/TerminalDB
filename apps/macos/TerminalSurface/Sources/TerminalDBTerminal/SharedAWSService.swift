@@ -1316,6 +1316,9 @@ final class SharedAWSService {
                 "configWritable": editability.writable, "configIssue": editability.issue,
                 "sourceChecks": sourceChecks.mapValues(\.metadata),
                 "sources": document.sources.keys.sorted()]
+        // Where the copies kept before each edit are, for this Mac's own
+        // windows to show in Finder. It is never sent to another Mac.
+        if let backups = configuration.backupDirectory() { result["configBackupDirectory"] = backups.path }
         // A console-login profile being added has no profile yet. Its browser
         // sign-in is reported here so a window can show and cancel it.
         if let pendingLogin, let signInProfile, let signInAttempt {
@@ -3561,6 +3564,26 @@ enum SharedAWSServiceTests {
         try check(webEntry["durationSource"] as? String == "default" && webEntry["duration"] as? Double == 43_200 && SharedAWSSessionRecord.consoleDefaultDuration == 43_200)
         try check(same(webEntry["start"], ["profileId": web, "enroll": false]))
         try check(initial["configWritable"] as? Bool == true && initial["configIssue"] as? String == "" && initial["pendingSignIn"] == nil)
+        // The folder of copies kept before each edit is named, and is there
+        // to be shown before any edit has been made.
+        let backupFolder = root.appendingPathComponent("aws-profiles/backups")
+        var isFolder: ObjCBool = false
+        try check(initial["configBackupDirectory"] as? String == backupFolder.path && files.fileExists(atPath: backupFolder.path, isDirectory: &isFolder) && isFolder.boolValue)
+        try check((try files.attributesOfItem(atPath: backupFolder.path)[.posixPermissions] as? NSNumber)?.intValue == 0o700 && (try files.contentsOfDirectory(atPath: backupFolder.path)).isEmpty)
+        try check((try files.attributesOfItem(atPath: root.appendingPathComponent("aws-profiles").path)[.posixPermissions] as? NSNumber)?.intValue == 0o700)
+        var statusBackups: String?
+        let statusBackupsDeadline = Date().addingTimeInterval(5)
+        while statusBackups == nil && Date() < statusBackupsDeadline {
+            statusBackups = (service.status()["catalog"] as? [String: Any])?["configBackupDirectory"] as? String
+            if statusBackups == nil { settle(0.05) }
+        }
+        try check(statusBackups == backupFolder.path)
+        // A paired Mac is never told a path on this one.
+        try check(SharedAWSRemotePolicy.reply(initial, local: false)["configBackupDirectory"] == nil && SharedAWSRemotePolicy.reply(initial, local: true)["configBackupDirectory"] as? String == backupFolder.path)
+        try check((SharedAWSRemotePolicy.reply(service.status(), local: false)["catalog"] as? [String: Any])?["configBackupDirectory"] == nil && (SharedAWSRemotePolicy.reply(service.status(), local: false)["catalog"] as? [String: Any])?["configWritable"] as? Bool == true)
+        // Removed, it is made again the next time it is asked for.
+        try files.removeItem(at: backupFolder)
+        try check(try request("aws.catalog")["configBackupDirectory"] as? String == backupFolder.path && files.fileExists(atPath: backupFolder.path))
         // The older per-session view still lists sessions that have profiles.
         try check((initial["ssoSessions"] as? [[String: Any]])?.map { $0["name"] as? String ?? "?" } == ["", "team"])
         try check(try secretFree(initial))
