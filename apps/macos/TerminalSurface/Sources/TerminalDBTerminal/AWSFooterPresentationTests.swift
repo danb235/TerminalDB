@@ -334,13 +334,98 @@ public final class TDBAWSFooterPresentationTests: NSObject {
             value = footer(live, summary: summary(problem))
             try check(title(value) == problem && titles(value) == [problem] && attention(value), problem + " stays visible")
             try check(detail(value).hasPrefix("company-sso: signed in, 3 h 12 min left") && detail(value).contains("1 need attention"), problem + " keeps the countdown in the tooltip")
-            try check(infos(value)[0].hasPrefix("company-sso · 3 h 12 min left") && actions(value).count == 1 && near(refresh(value), 11520), problem + " keeps the rows and does not tick")
+            try check(infos(value)[0].hasPrefix("company-sso · 3 h 12 min left") && actions(value).count == 1 && near(refresh(value), 7920), problem + " keeps the rows and waits for the last hour")
             try check((value["spoken"] as? String)?.hasSuffix(". 3 hours 12 minutes left") == true, problem + " is spoken with the countdown")
         }
         value = footer([sso(left: 581)], summary: summary("AWS · Access denied"))
-        try check(title(value) == "AWS · Access denied" && near(refresh(value), 581) && (value["spoken"] as? String)?.hasSuffix("10 minutes left") == true, "a hidden countdown never ticks")
+        try check(title(value) == "AWS · company-sso 9:41" && titles(value) == ["AWS · company-sso 9:41", "AWS · 9:41"] && attention(value) && near(refresh(value), 1) &&
+                  detail(value).contains("1 need attention"), "a sign-in in its last ten minutes outranks a profile problem")
         value = footer([sso(state: "signedOut")], summary: summary("AWS · Access denied"))
-        try check(title(value) == "AWS · Access denied" && detail(value).contains("signed out") && actions(value)[0]["title"] as? String == "Sign In", "a problem outranks Sign in")
+        try check(title(value) == "AWS · Sign in to company-sso" && attention(value) && detail(value).contains("signed out") && detail(value).contains("1 need attention") &&
+                  actions(value)[0]["title"] as? String == "Sign In", "a sign-in that is needed outranks a profile problem")
+
+        // Sign-in urgency against a profile problem, in every combination.
+        let denied = summary("AWS · Access denied")
+        func problems(_ value: [String: Any]) -> [[String: String]] { value["problems"] as? [[String: String]] ?? [] }
+        value = footer([sso(left: 42 * 60)], summary: denied)
+        try check(titles(value) == ["AWS · Access denied · 42m", "AWS · Access denied"] && attention(value) && near(refresh(value), 60), "a problem keeps the time of a sign-in in its last hour when it fits")
+        try check(problems(value) == [["name": "", "detail": "Access denied"]] && problems(footer(live)).isEmpty, "the popover is told about the problem")
+        value = footer([sso(left: 3600.5)], summary: denied)
+        try check(titles(value) == ["AWS · Access denied"] && near(refresh(value), 0.5), "above an hour the problem stands alone until the last hour starts")
+        value = footer([sso(left: 600.5)], summary: denied)
+        try check(title(value) == "AWS · Access denied · 11m" && near(refresh(value), 0.5), "just above ten minutes the problem still leads")
+        value = footer([sso(left: 600)], summary: denied)
+        try check(title(value) == "AWS · company-sso 10:00" && near(refresh(value), 1), "at ten minutes the countdown takes over")
+        value = footer([sso("alpha-sso", left: 30 * 60), console(left: 20 * 60)], summary: denied)
+        try check(title(value) == "AWS · Access denied · 20m", "the soonest end is the one kept beside a problem")
+        value = footer([sso("alpha-sso", state: "signedOut"), console(left: 5 * 60)], summary: denied)
+        try check(title(value) == "AWS · Sign in to alpha-sso · +1" && attention(value), "a needed sign-in outranks both a countdown and a problem")
+        value = footer([sso("alpha-sso", state: "signedOut"), console(state: "signedOut")], summary: denied)
+        try check(title(value) == "AWS · Sign in · 2", "several needed sign-ins outrank a problem")
+        value = footer([sso("alpha-sso", left: -30)], summary: denied)
+        try check(title(value) == "AWS · alpha-sso may have ended", "a possibly ended sign-in outranks a problem")
+        value = footer([sso(state: "signedOut", signedIn: false)], summary: denied)
+        try check(title(value) == "AWS · Access denied" && attention(value), "with only an unused sign-in the problem is shown")
+        value = footer([sso(state: "signedOut", ended: -2 * 86400)], summary: denied)
+        try check(title(value) == "AWS · Access denied" && value["signInAllCount"] as? Int == 1, "a sign-in that ended long ago does not displace a problem, and still counts")
+        for other in ["AWS · Connection issue", "AWS · Needs attention"] {
+            try check(title(footer([sso(left: 581)], summary: summary(other))) == "AWS · company-sso 9:41" &&
+                      titles(footer([sso(left: 42 * 60)], summary: summary(other))) == [other + " · 42m", other], other + " follows the same order")
+        }
+
+        // With the real catalog the popover is told which profile, by name.
+        let deniedProfile = AWSProfileDescriptor(name: "analytics-prod", kind: "sso", region: "us-east-1", ssoStartURL: "https://example.awsapps.com/start",
+                                                 ssoRegion: "us-east-1", accountID: "111111111111", roleName: "ReadOnly", ssoSessionName: "company-sso")
+        let fineProfile = AWSProfileDescriptor(name: "analytics-dev", kind: "sso", region: "us-east-1", ssoStartURL: "https://example.awsapps.com/start",
+                                               ssoRegion: "us-east-1", accountID: "222222222222", roleName: "ReadOnly", ssoSessionName: "company-sso")
+        func object(_ descriptor: AWSProfileDescriptor) throws -> [String: Any] {
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(descriptor)) as? [String: Any] ?? [:]
+        }
+        let realCatalog: [String: Any] = [
+            "profiles": try [object(deniedProfile), object(fineProfile)], "configuredProfileIDs": [deniedProfile.id, fineProfile.id], "sources": [String](),
+            "accounts": [[String: Any]](), "installed": [[String: Any]](), "signIns": [sso(left: 5 * 3600)],
+            "sourceChecks": [deniedProfile.id: ["state": "accessDenied", "checkedAt": clock, "expiresAt": clock + 3600],
+                             fineProfile.id: ["state": "ready", "checkedAt": clock, "expiresAt": clock + 3600]]]
+        let realSummary = TDBAWSStatusModel.summary(realCatalog, now: now)
+        value = TDBAWSFooterPresentation.footer(for: ["state": "ready", "summary": realSummary, "catalog": realCatalog] as NSDictionary, local: true, now: now) as? [String: Any] ?? [:]
+        try check(realSummary["title"] as? String == "AWS · Access denied" && title(value) == "AWS · Access denied", "the fixture has a denied profile")
+        try check(problems(value).count == 1 && problems(value)[0]["name"] == "analytics-prod" && problems(value)[0]["detail"]?.isEmpty == false,
+                  "the denied profile is named, and the healthy one is not")
+
+        // One rule for "needs a sign-in". A sign-in used on this Mac counts
+        // however long ago it ended. The title may stay quiet about an old
+        // one, but every number shown agrees.
+        var old = sso("old-sso", state: "signedOut", ended: -2 * 86400); old["id"] = "old"; old["signedInAt"] = clock - 3 * 86400
+        let recent = console(state: "signedOut")
+        value = footer([old, recent])
+        try check(title(value) == "AWS · Sign in · 2" && attention(value) && value["signInAllCount"] as? Int == 2 &&
+                  rows(value).allSatisfy { $0["needsSignIn"] as? Bool == true }, "one ended two days ago and one signed out now count as two everywhere")
+        try check(rows(value).map { $0["title"] as? String ?? "" } == ["console-admin", "old-sso"] &&
+                  rows(value).map { $0["attention"] as? Bool ?? false } == [true, false] &&
+                  (rows(value)[1]["state"] as? String)?.hasPrefix("Signed out · ended ") == true, "the old one is listed with the others, without the attention color")
+        var never = sso("never-sso", state: "signedOut", signedIn: false); never["id"] = "never"
+        value = footer([old, recent, never])
+        try check(value["signInAllCount"] as? Int == 2 && title(value) == "AWS · Sign in · 2", "an unused sign-in changes no count")
+        value = footer([old])
+        try check(title(value) == "AWS · Sign in" && !attention(value) && value["signInAllCount"] as? Int == 1 && rows(value)[0]["needsSignIn"] as? Bool == true &&
+                  rows(value)[0]["group"] as? String == "main", "alone, the old one is a plain invitation that still counts")
+        value = footer([old, sso(left: 8 * 3600)])
+        try check(title(value) == "AWS · 8h" && !attention(value) && value["signInAllCount"] as? Int == 1 &&
+                  rows(value).map { $0["title"] as? String ?? "" } == ["old-sso", "company-sso"], "beside a healthy sign-in the old one stays out of the title and leads the list")
+        value = footer([old, sso(left: 20 * 60)])
+        try check(title(value) == "AWS · company-sso 20m" && value["signInAllCount"] as? Int == 1, "a countdown is not displaced by the old one")
+        var oldUnknown = sso("odd-sso", state: "unknown"); oldUnknown["id"] = "odd"
+        var newUnknown = sso("new-sso", state: "unknown", signedIn: false); newUnknown["id"] = "new"
+        value = footer([oldUnknown, newUnknown, recent])
+        try check(title(value) == "AWS · Sign in · 2" && value["signInAllCount"] as? Int == 2 &&
+                  rows(value).map { $0["needsSignIn"] as? Bool ?? false } == [true, true, false], "an unknown state counts only for a sign-in used here")
+        for (state, signedInAt, expectedEnd, endedAt, expected) in [
+            ("signingIn", clock - 60, nil, clock - 30, false), ("signedIn", clock - 60, clock + 1, nil, false), ("signedIn", clock - 60, clock, nil, true),
+            ("signedIn", clock - 60, nil, nil, false), ("signedOut", nil, nil, nil, false), ("signedOut", clock - 90 * 86400, nil, nil, true),
+            ("signedOut", nil, nil, clock - 2 * 86400, true), ("unknown", nil, nil, nil, false), ("unknown", clock - 60, nil, nil, true),
+        ] as [(String, Double?, Double?, Double?, Bool)] {
+            try check(AWSSignInNeed.needsSignIn(state: state, signedInAt: signedInAt, expectedEnd: expectedEnd, endedAt: endedAt, now: clock) == expected, "the rule for " + state)
+        }
         value = footer([sso(state: "signingIn")], summary: summary("AWS · Access denied"))
         try check(title(value) == "AWS · Signing in…" && attention(value), "signing in is shown over a problem, in the attention color")
         value = footer(live, summary: summary("AWS · Sign-in needed"))
@@ -363,7 +448,7 @@ public final class TDBAWSFooterPresentationTests: NSObject {
                   (list[0]["start"] as? [String: Any])?["restart"] == nil && (list[2]["action"] as? [String: Any])?["hint"] as? String == "Reauthenticate alpha-sso", "row payloads")
         try check(near(rowsRefresh(value), 1), "open rows follow the fastest countdown")
         var lapsedRow = sso("gamma-sso", left: -30); lapsedRow["id"] = "gamma"
-        var unknownRow = sso("delta-sso", state: "unknown", signedIn: false); unknownRow["id"] = "delta"
+        var unknownRow = sso("delta-sso", state: "unknown"); unknownRow["id"] = "delta"
         value = footer([endedRow, lapsedRow, unknownRow, unused, sso("alpha-sso")])
         list = rows(value)
         try check(list.map { $0["needsSignIn"] as? Bool ?? false } == [true, true, true, false, false] && value["signInAllCount"] as? Int == 3, "ended, possibly ended and unknown sign-ins need a sign-in")
@@ -372,7 +457,8 @@ public final class TDBAWSFooterPresentationTests: NSObject {
         var unusedTwo = sso("other-sso", state: "signedOut", signedIn: false); unusedTwo["id"] = "unused-2"
         value = footer([unused, unusedTwo])
         list = rows(value)
-        try check(list.allSatisfy { $0["group"] as? String == "main" && $0["needsSignIn"] as? Bool == true } && value["signInAllCount"] as? Int == 2, "with nothing ever signed in, every sign-in is listed plainly and can be signed in together")
+        try check(list.allSatisfy { $0["group"] as? String == "main" && $0["needsSignIn"] as? Bool == false && $0["action"] != nil } && value["signInAllCount"] as? Int == 0,
+                  "with nothing ever signed in, every sign-in is listed plainly with its button and none is counted")
         value = footer([sso("alpha-sso", state: "signingIn"), endedRow])
         list = rows(value)
         try check(list[1]["state"] as? String == "Signing in…" && (list[1]["action"] as? [String: Any])?["title"] as? String == "Cancel" &&
@@ -386,7 +472,7 @@ public final class TDBAWSFooterPresentationTests: NSObject {
                        named("unused", sso("unused", state: "signedOut", signedIn: false)), named("healthy-soon", sso("healthy-soon", left: 2 * 3600)),
                        named("ending-late", sso("ending-late", left: 50 * 60)), named("running", sso("running", state: "signingIn")),
                        named("ending-soon", sso("ending-soon", left: 5 * 60)), named("zulu-ended", sso("zulu-ended", state: "signedOut", ended: -60)),
-                       named("alpha-lapsed", sso("alpha-lapsed", left: -30)), named("mike-unknown", sso("mike-unknown", state: "unknown", signedIn: false))]
+                       named("alpha-lapsed", sso("alpha-lapsed", left: -30)), named("mike-unknown", sso("mike-unknown", state: "unknown"))]
         value = footer(ordered)
         try check(names(value) == ["alpha-lapsed", "mike-unknown", "zulu-ended", "running", "ending-soon", "ending-late", "healthy-soon", "healthy-late", "no-end", "unused"],
                   "rows that need the person come first, then healthy ones by time left")
@@ -402,7 +488,7 @@ public final class TDBAWSFooterPresentationTests: NSObject {
         value = footer([named("h", sso("healthy", left: 3601)), named("e", sso("ending", left: 3600))])
         try check(names(value) == ["ending", "healthy"], "the last hour is where a sign-in starts to lead")
         value = footer([named("z", sso("zulu", state: "signedOut", signedIn: false)), named("a", sso("alpha", state: "signedOut", signedIn: false))])
-        try check(names(value) == ["alpha", "zulu"] && value["signInAllCount"] as? Int == 2, "with nothing signed in the rows are ordered by name")
+        try check(names(value) == ["alpha", "zulu"] && value["signInAllCount"] as? Int == 0, "with nothing signed in the rows are ordered by name")
 
         // Sign In to All: one sign-in at a time, in the order shown.
         func step(_ chain: TDBAWSSignInChain, _ signIns: [[String: Any]], after seconds: Double) -> [String: Any]? {

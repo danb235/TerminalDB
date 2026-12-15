@@ -40,15 +40,17 @@ public final class TDBAWSSignInReminders: NSObject {
         var cancel: [String] = []           // sign-in ids whose pending reminder goes away
         var scheduled: [String: Double] = [:]   // sign-in id to the end its pending reminder is for
         var notified: [String: Double] = [:]    // sign-in id to the end it was last reminded about
+        var wording: [String: String] = [:]     // sign-in id to the title and button of its pending reminder
     }
 
     /// What to schedule and cancel for a status snapshot of this Mac.
     /// `scheduled` and `notified` are the maps the previous plan returned.
-    static func plan(snapshot: [String: Any], now: Double, enabled: Bool, scheduled: [String: Double], notified: [String: Double]) -> Plan {
-        var plan = Plan(scheduled: scheduled, notified: notified)
+    static func plan(snapshot: [String: Any], now: Double, enabled: Bool, scheduled: [String: Double], notified: [String: Double],
+                     wording: [String: String] = [:]) -> Plan {
+        var plan = Plan(scheduled: scheduled, notified: notified, wording: wording)
         guard now.isFinite, now > 0 else { return plan }
         guard enabled else {
-            plan.cancel = scheduled.keys.sorted(); plan.scheduled = [:]
+            plan.cancel = scheduled.keys.sorted(); plan.scheduled = [:]; plan.wording = [:]
             return plan
         }
         // A status that is loading or unavailable says nothing about sign-ins.
@@ -56,30 +58,42 @@ public final class TDBAWSSignInReminders: NSObject {
         guard state == "ready" || state == "stale" else { return plan }
         // A reminder whose time has come was delivered by the system.
         for (id, end) in scheduled where end - leadTime <= now {
-            plan.notified[id] = end; plan.scheduled[id] = nil
+            plan.notified[id] = end; plan.scheduled[id] = nil; plan.wording[id] = nil
         }
         var live = Set<String>()
         for signIn in TDBAWSFooterPresentation.signIns(snapshot) {
-            guard signIn.state == "signedIn", let end = signIn.expectedEnd, end.isFinite else { continue }
+            // Only a sign-in that is signed in and does not need a sign-in has an end to warn about.
+            guard signIn.state == "signedIn", !AWSSignInNeed.needsSignIn(signIn, now: now), let end = signIn.expectedEnd, end.isFinite else { continue }
             // A custom or learned end that has already passed gets no reminder.
             guard end - now >= shortestNotice else { continue }
             live.insert(signIn.id)
             if let shown = plan.notified[signIn.id], abs(shown - end) < sameEnd { continue }
-            if let pending = plan.scheduled[signIn.id], abs(pending - end) < 1 { continue }
             let fireAt = end - leadTime
             let minutes = fireAt > now ? Int(leadTime / 60) : max(1, Int((end - now) / 60))
             let about = signIn.endIsEstimate ? "about " : ""
-            let restart = signIn.canRestart
+            // The reminder arrives while the sign-in is still signed in, so its
+            // button reads as the popover's does at that moment.
+            let action = TDBAWSFooterPresentation.actionTitle(TDBAWSFooterPresentation.phase(signIn, now: max(now, fireAt)))
+            let restart = action == "Reauthenticate"
+            let title = "\(signIn.title) ends in \(about)\(minutes) \(minutes == 1 ? "minute" : "minutes")"
+            // Unchanged end and wording: the pending reminder stands. A new
+            // name, estimate or button wording replaces it.
+            let wording = title + "\n" + action
+            if let pending = plan.scheduled[signIn.id], abs(pending - end) < 1, fireAt > now, plan.wording[signIn.id] ?? wording == wording {
+                plan.wording[signIn.id] = wording
+                continue
+            }
+            plan.wording[signIn.id] = fireAt > now ? wording : nil
             plan.schedule.append(Reminder(
                 signIn: signIn.id, end: end, fireAt: fireAt,
-                title: "\(signIn.title) ends in \(about)\(minutes) \(minutes == 1 ? "minute" : "minutes")",
+                title: title,
                 body: restart ? "Reauthenticate now to keep your AWS sign-in." : "Sign in again to keep your AWS sign-in.",
-                action: restart ? "Reauthenticate" : "Sign In"))
+                action: action))
             if fireAt > now { plan.scheduled[signIn.id] = end } else { plan.scheduled[signIn.id] = nil; plan.notified[signIn.id] = end }
         }
         // Signed out, removed, or ended: nothing is left to remind about.
         for id in plan.scheduled.keys.sorted() where !live.contains(id) {
-            plan.cancel.append(id); plan.scheduled[id] = nil
+            plan.cancel.append(id); plan.scheduled[id] = nil; plan.wording[id] = nil
         }
         // A reminder that is replaced is cancelled by scheduling it again
         // under the same identifier, so it is not listed twice.
@@ -92,6 +106,7 @@ public final class TDBAWSSignInReminders: NSObject {
     @objc public static let shared = TDBAWSSignInReminders()
 
     private var scheduled: [String: Double] = [:]
+    private var wording: [String: String] = [:]
     private var handler: ((String, Bool) -> Void)?
     private var recording = false
     private var active = false
@@ -151,8 +166,9 @@ public final class TDBAWSSignInReminders: NSObject {
     private func apply(_ snapshot: [String: Any]) {
         let now = clock().timeIntervalSince1970
         let notified = defaults.dictionary(forKey: Self.notifiedKey) as? [String: Double] ?? [:]
-        let plan = Self.plan(snapshot: snapshot, now: now, enabled: enabled, scheduled: scheduled, notified: notified)
+        let plan = Self.plan(snapshot: snapshot, now: now, enabled: enabled, scheduled: scheduled, notified: notified, wording: wording)
         scheduled = plan.scheduled
+        wording = plan.wording
         if plan.notified != notified { defaults.set(plan.notified, forKey: Self.notifiedKey) }
         let state = snapshot["state"] as? String
         if !recording, !reconciled, !enabled || state == "ready" || state == "stale" {
@@ -314,7 +330,29 @@ public final class TDBAWSSignInRemindersTests: NSObject {
         try check(Reminders.leadTime == 900, "the lead time is fifteen minutes")
         result = plan([signIn("console-admin", estimate: false, restart: false)])
         reminder = result.schedule[0]
-        try check(reminder.title == "console-admin ends in 15 minutes" && reminder.body == "Sign in again to keep your AWS sign-in." && reminder.action == "Sign In", "a real end time is not called an estimate, and a sign-in that cannot restart says Sign In")
+        try check(reminder.title == "console-admin ends in 15 minutes" && reminder.body == "Reauthenticate now to keep your AWS sign-in." && reminder.action == "Reauthenticate", "a real end time is not called an estimate, and a console sign-in says Reauthenticate as the app does")
+
+        // The button reads as the popover's does for a signed-in sign-in, and
+        // a pending reminder is replaced when its wording would change.
+        let consoleRow = TDBAWSFooterPresentation.footer(for: snapshot([signIn("console-admin", left: 20 * 60, estimate: false, restart: false)]) as NSDictionary, local: true,
+                                                         now: Date(timeIntervalSince1970: now)) as? [String: Any]
+        let rowAction = ((consoleRow?["rows"] as? [[String: Any]])?.first?["action"] as? [String: Any])?["title"] as? String
+        try check(rowAction == "Reauthenticate" && rowAction == reminder.action, "the reminder button and the popover row agree")
+        let company = ["id-company-sso": now + 8 * 3600]
+        result = plan([signIn("company-sso")], scheduled: company)
+        try check(result.schedule.isEmpty && result.wording["id-company-sso"] == "company-sso ends in about 15 minutes\nReauthenticate", "an unchanged reminder keeps its wording on record")
+        result = Reminders.plan(snapshot: snapshot([signIn("company-sso")]), now: now, enabled: true, scheduled: company, notified: [:],
+                                wording: ["id-company-sso": "company-sso ends in about 15 minutes\nSign In"])
+        try check(result.schedule.count == 1 && result.schedule[0].action == "Reauthenticate" && result.cancel.isEmpty &&
+                  result.scheduled == company, "a reminder whose button would read differently is scheduled again")
+        result = Reminders.plan(snapshot: snapshot([signIn("company-sso", estimate: false)]), now: now, enabled: true, scheduled: company, notified: [:], wording: result.wording)
+        try check(result.schedule.count == 1 && result.schedule[0].title == "company-sso ends in 15 minutes", "a reminder whose title would read differently is scheduled again")
+        result = Reminders.plan(snapshot: snapshot([signIn("company-sso", estimate: false)]), now: now, enabled: true, scheduled: result.scheduled, notified: [:], wording: result.wording)
+        try check(result.schedule.isEmpty, "and then it stands")
+        // A sign-in that needs a sign-in has no end to warn about, however long ago it ended.
+        var old = signIn("old-sso", left: nil, state: "signedOut"); old["endedAt"] = now - 2 * 86400
+        result = plan([old, signIn("company-sso")], scheduled: ["id-old-sso": now + 3600])
+        try check(result.schedule.map(\.signIn) == ["id-company-sso"] && result.cancel == ["id-old-sso"], "a sign-in that ended two days ago gets no reminder")
 
         // Nothing changes: nothing to do.
         let pending = ["id-company-sso": now + 8 * 3600]
@@ -430,7 +468,7 @@ public final class TDBAWSSignInRemindersTests: NSObject {
         reminders.update(snapshot: snapshot([]) as NSDictionary)
         let lines = (try? String(contentsOfFile: path, encoding: .utf8))?.split(separator: "\n").map(String.init) ?? []
         try check(lines.count == 2 && lines[0].contains("\"event\":\"schedule\"") && lines[0].contains("\"title\":\"other-sso ends in 15 minutes\"") &&
-                  lines[0].contains("\"action\":\"Sign In\"") && lines[1] == "{\"event\":\"cancel\",\"signIn\":\"id-other-sso\"}", "the fixture log lists what would be posted and cancelled")
+                  lines[0].contains("\"action\":\"Reauthenticate\"") && lines[1] == "{\"event\":\"cancel\",\"signIn\":\"id-other-sso\"}", "the fixture log lists what would be posted and cancelled")
         return count
     }
 }

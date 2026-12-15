@@ -3294,7 +3294,40 @@ static NSArray<NSView *> *TDBAWSFooterViews(NSView *root, NSString *identifier) 
     geometry &= note(laidOut(640) && [bar.awsLabel.stringValue isEqual:@"AWS · Sign in"] && [bar.awsLabel.textColor isEqual:theme.statusBarActiveForeground] &&
         [bar.awsButton.toolTip isEqual:@"AWS profiles on This Mac. company-sso: not signed in. Not signed in to AWS on this workstation. Click to sign in."], 22);
     [bar showAWSSignIns];
-    geometry &= note(actions().count == 1 && [actions()[0].title isEqual:@"Sign In"] && [texts(@"aws-footer-state") isEqual:@[@"Not signed in"]] && [bar canSignInToAllAWS], 23);
+    geometry &= note(actions().count == 1 && [actions()[0].title isEqual:@"Sign In"] && [texts(@"aws-footer-state") isEqual:@[@"Not signed in"]] && ![bar canSignInToAllAWS], 23);
+    [bar.awsButton performClick:nil];
+    // One sign-in that ended two days ago and one signed out now: the title,
+    // the menu command and the popover all count two.
+    NSMutableDictionary *longAgo = [signIn(@"old-sso", @"signedOut", 0) mutableCopy];
+    longAgo[@"signedInAt"] = @(clock - 3 * 86400); longAgo[@"endedAt"] = @(clock - 2 * 86400);
+    [bar applyAWSStatus:snapshot(@[longAgo, signIn(@"console-admin", @"signedOut", 0), signIn(@"stelao", @"signedIn", 5 * 3600)])];
+    [bar showAWSSignIns];
+    geometry &= note(laidOut(640) && [bar.awsLabel.stringValue isEqual:@"AWS · Sign in · 2"] && [bar canSignInToAllAWS] &&
+        [bar.awsFooter[@"signInAllCount"] isEqual:@2] && [control(@"aws-footer-sign-in-all").title isEqual:@"Sign In to All (2)"] &&
+        [texts(@"aws-footer-name") isEqual:@[@"console-admin", @"old-sso", @"stelao"]], 25);
+    [bar.awsButton performClick:nil];
+    // Alone, the old one does not raise the title, and still counts.
+    [bar applyAWSStatus:snapshot(@[longAgo, signIn(@"stelao", @"signedIn", 5 * 3600)])];
+    geometry &= note(laidOut(640) && [bar.awsLabel.stringValue isEqual:@"AWS · 5h"] && [bar.awsLabel.textColor isEqual:theme.statusBarActiveForeground] &&
+        [bar canSignInToAllAWS] && [bar.awsFooter[@"signInAllCount"] isEqual:@1], 26);
+    // A profile problem gives way to a sign-in that is needed or about to
+    // end, and keeps the time of one in its last hour when there is room.
+    NSDictionary *(^troubled)(NSArray *) = ^NSDictionary *(NSArray *signIns) {
+        return @{@"state": @"ready", @"stale": @NO, @"catalog": @{@"signIns": signIns},
+            @"summary": @{@"title": @"AWS · Access denied", @"detail": @"5 of 6 configured profiles ready. 1 need attention. Open AWS for details.", @"state": @"attention",
+                          @"readyCount": @5, @"attentionCount": @1, @"configuredCount": @6}};
+    };
+    [bar applyAWSStatus:troubled(@[signIn(@"company-sso", @"signedIn", 9 * 60)])];
+    geometry &= note(laidOut(640) && [bar.awsLabel.stringValue isEqual:@"AWS · company-sso 9:00"] && [bar.awsLabel.textColor isEqual:theme.ansiColors[3]], 27);
+    [bar applyAWSStatus:troubled(@[signIn(@"company-sso", @"signedOut", 0)])];
+    geometry &= note(laidOut(640) && [bar.awsLabel.stringValue isEqual:@"AWS · Sign in to company-sso"], 28);
+    [bar applyAWSStatus:troubled(@[signIn(@"company-sso", @"signedIn", 42 * 60)])];
+    geometry &= note(laidOut(1600) && [bar.awsLabel.stringValue isEqual:@"AWS · Access denied · 42m"] && [bar.awsLabel.textColor isEqual:theme.ansiColors[3]], 29);
+    geometry &= note(laidOut(320) && [bar.awsLabel.stringValue hasPrefix:@"AWS · Access denied"], 30);
+    [bar applyAWSStatus:troubled(@[signIn(@"company-sso", @"signedIn", 5 * 3600)])];
+    [bar showAWSSignIns];
+    geometry &= note(laidOut(640) && [bar.awsLabel.stringValue isEqual:@"AWS · Access denied"] &&
+        [texts(@"aws-footer-problems") isEqual:@[@"Profiles that need attention"]] && [texts(@"aws-footer-problem") isEqual:@[@"Access denied"]], 31);
     [bar.awsButton performClick:nil];
     // Three healthy sign-ins need no names and no count.
     [bar applyAWSStatus:snapshot(@[signIn(@"workspace-sso", @"signedIn", 3 * 3600 + 12 * 60), signIn(@"studio", @"signedIn", 11 * 3600 + 40 * 60), signIn(@"console-admin", @"signedIn", 0)])];

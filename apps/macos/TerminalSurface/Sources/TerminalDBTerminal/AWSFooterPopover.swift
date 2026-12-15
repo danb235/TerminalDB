@@ -16,6 +16,7 @@ public final class TDBAWSFooterPopoverController: NSViewController {
 
     static let width: CGFloat = 380
     static let maximumListHeight: CGFloat = 336
+    static let maximumProblems = 4
 
     // Buttons take the keyboard focus whatever the system keyboard navigation
     // setting says, so the popover can always be driven without the mouse.
@@ -142,13 +143,21 @@ public final class TDBAWSFooterPopoverController: NSViewController {
         let all = value["signInAllCount"] as? Int ?? 0
         header.stringValue = "AWS sign-ins on " + (scope.isEmpty ? "This Mac" : scope)
         func action(_ entry: [String: Any]) -> [String: Any]? { entry["action"] as? [String: Any] }
+        // Which profiles are behind a problem in the footer, a few by name.
+        let problems: [[String: String]] = value["problems"] as? [[String: String]] ?? []
+        var problemLines: [String] = []
+        for problem in problems.prefix(Self.maximumProblems) {
+            let name = problem["name"] ?? "", detail = problem["detail"] ?? ""
+            problemLines.append(name.isEmpty ? detail : name + " · " + detail)
+        }
+        if problems.count > Self.maximumProblems { problemLines.append("and \(problems.count - Self.maximumProblems) more") }
         // Rebuild only when the set of controls changes. Otherwise the text is
         // updated in place, so a countdown tick never disturbs a click or the focus.
         let wanted = entries.map { ($0["id"] as? String ?? "") + "|" + ($0["group"] as? String ?? "") + "|" + (action($0)?["title"] as? String ?? "") }
-            + ["all:\(local && all >= 2)", "local:\(local)"]
+            + ["all:\(local && all >= 2)", "local:\(local)"] + problemLines
         if wanted != structure {
             structure = wanted
-            rebuild(entries, local: local, showAll: local && all >= 2)
+            rebuild(entries, local: local, showAll: local && all >= 2, problems: problemLines)
         }
         let busy = entries.contains { $0["phase"] as? String == "signingIn" }
         for (row, entry) in zip(rows, entries) {
@@ -190,7 +199,7 @@ public final class TDBAWSFooterPopoverController: NSViewController {
 
     private var viewIfLoadedInWindow: Bool { isViewLoaded && view.window != nil }
 
-    private func rebuild(_ entries: [[String: Any]], local: Bool, showAll: Bool) {
+    private func rebuild(_ entries: [[String: Any]], local: Bool, showAll: Bool, problems: [String]) {
         listStack.arrangedSubviews.forEach { listStack.removeArrangedSubview($0); $0.removeFromSuperview() }
         footerStack.arrangedSubviews.forEach { footerStack.removeArrangedSubview($0); $0.removeFromSuperview() }
         rows = []
@@ -276,6 +285,32 @@ public final class TDBAWSFooterPopoverController: NSViewController {
             return button
         }
         signInAll = nil; reminders = nil
+        if !problems.isEmpty {
+            let heading = NSTextField(labelWithString: "Profiles that need attention")
+            heading.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
+            heading.textColor = .secondaryLabelColor
+            heading.identifier = NSUserInterfaceItemIdentifier("aws-footer-problems")
+            var views: [NSView] = [heading]
+            for text in problems {
+                let line = NSTextField(labelWithString: text)
+                line.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+                line.textColor = text.hasPrefix("and ") ? .secondaryLabelColor : .systemOrange
+                line.lineBreakMode = .byTruncatingMiddle
+                line.toolTip = text
+                line.identifier = NSUserInterfaceItemIdentifier("aws-footer-problem")
+                line.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                views.append(line)
+            }
+            let block = NSStackView(views: views)
+            block.orientation = .vertical
+            block.alignment = .leading
+            block.spacing = 2
+            block.setAccessibilityElement(true)
+            block.setAccessibilityRole(.group)
+            block.setAccessibilityLabel("Profiles that need attention: " + problems.joined(separator: ", "))
+            footerStack.addArrangedSubview(block)
+            block.widthAnchor.constraint(lessThanOrEqualTo: footerStack.widthAnchor).isActive = true
+        }
         if showAll {
             let all = button("Sign In to All", "all", "aws-footer-sign-in-all", #selector(signInToAll(_:)))
             signInAll = all
@@ -578,8 +613,39 @@ public final class TDBAWSFooterPopoverTests: NSObject {
         try check(controller.rows[1].state.isHidden && controller.rows[1].button?.title == "Sign In" && controller.signInAll == nil &&
                   controller.rows[1].view.accessibilityLabel() == "spare-sso, not signed in", "unused rows are quiet")
         controller = popover([mixed[0], mixed[2]])
-        try check(labels(controller.view, "aws-footer-group").isEmpty && controller.rows[0].state.stringValue == "Not signed in" && controller.signInAll?.title == "Sign In to All (2)", "with nothing signed in the rows are listed plainly")
+        try check(labels(controller.view, "aws-footer-group").isEmpty && controller.rows[0].state.stringValue == "Not signed in" && controller.signInAll == nil &&
+                  controller.rows.allSatisfy { $0.button?.title == "Sign In" }, "with nothing signed in the rows are listed plainly, and unused sign-ins are not offered together")
         snapshot(controller, "not-signed-in")
+
+        // One ended two days ago and one signed out now: both count.
+        var old = signIn("old-sso", state: "signedOut", ended: -2 * 86400)
+        old["signedInAt"] = clock - 3 * 86400
+        controller = popover([signIn("data-sso", left: 6 * 3600), old, signIn("company-sso", state: "signedOut", ended: -60)])
+        try check(controller.rows.map(\.name.stringValue) == ["company-sso", "old-sso", "data-sso"] && controller.signInAll?.title == "Sign In to All (2)", "a sign-in that ended two days ago is counted by Sign In to All")
+        try check(controller.rows[0].state.textColor == .systemOrange && controller.rows[1].state.textColor == .secondaryLabelColor &&
+                  controller.rows[1].state.stringValue.hasPrefix("Signed out · ended ") && controller.rows[1].button?.title == "Sign In", "the old one is listed quietly")
+        snapshot(controller, "ended-long-ago")
+
+        // A profile problem is named below the rows.
+        func withProblems(_ count: Int) -> NSDictionary {
+            var value = footer(healthy) as? [String: Any] ?? [:]
+            let all: [[String: String]] = (1...6).map { ["name": "analytics-\($0)", "detail": "AWS access denied"] }
+            value["problems"] = Array(all.prefix(count))
+            return value as NSDictionary
+        }
+        controller = TDBAWSFooterPopoverController()
+        controller.apply(footer: withProblems(2), scope: "This Mac", local: true, waiting: [], remindersEnabled: true)
+        try check(labels(controller.view, "aws-footer-problems") == ["Profiles that need attention"] &&
+                  labels(controller.view, "aws-footer-problem") == ["analytics-1 · AWS access denied", "analytics-2 · AWS access denied"], "the popover names the profiles with a problem")
+        snapshot(controller, "profile-problem")
+        controller.apply(footer: withProblems(6), scope: "This Mac", local: true, waiting: [], remindersEnabled: true)
+        try check(labels(controller.view, "aws-footer-problem").count == 5 && labels(controller.view, "aws-footer-problem").last == "and 2 more", "a long list of problems is bounded")
+        controller.apply(footer: withProblems(0), scope: "This Mac", local: true, waiting: [], remindersEnabled: true)
+        try check(labels(controller.view, "aws-footer-problems").isEmpty && labels(controller.view, "aws-footer-problem").isEmpty, "the list goes away with the problem")
+        var unnamed = footer(healthy) as? [String: Any] ?? [:]
+        unnamed["problems"] = [["name": "", "detail": "Access denied"]]
+        controller.apply(footer: unnamed as NSDictionary, scope: "This Mac", local: true, waiting: [], remindersEnabled: true)
+        try check(labels(controller.view, "aws-footer-problem") == ["Access denied"], "a problem without a profile name is still said")
 
         // Many sign-ins scroll inside a bounded popover.
         var many = (1...14).map { signIn("team-\($0)-sso", left: Double($0) * 3600) }
