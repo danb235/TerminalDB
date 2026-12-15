@@ -648,7 +648,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
     // MARK: Backups
 
     static let backupPhrase = "keeps a backup of the previous file in TerminalDB’s private AWS backups"
-    // The catalog key that would carry the backups folder. The service does not send it yet.
+    // The catalog key that carries the backups folder. The service sends it to this Mac's windows only.
     static let backupDirectoryKey = "configBackupDirectory"
     var revealForTesting: ((URL) -> Void)?
 
