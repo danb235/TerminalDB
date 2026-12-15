@@ -53,21 +53,28 @@ public final class TDBAWSProfileEditorTests: NSObject {
         guard Thread.isMainThread else { return false }
         var checks = 0
         var failed = 0
+        var scale: CGFloat = 1
+        defer { AWSProfileEditor.textScaleForTesting = 1 }
         let keepGoing: Bool = ProcessInfo.processInfo.environment["TERMINALDB_SELFTEST_KEEP_GOING"] == "1"
         do {
             // With TERMINALDB_SELFTEST_KEEP_GOING=1 a failed check is reported and
             // the run goes on, so one run on another system lists every failure.
             func check(_ condition: Bool, _ detail: String) throws {
                 if condition { checks += 1; return }
-                guard keepGoing else { throw PeerFailure("AWS profile editor: " + detail) }
+                let where_: String = scale == 1 ? "" : " (text scale " + String(Double(scale)) + ")"
+                guard keepGoing else { throw PeerFailure("AWS profile editor: " + detail + where_) }
                 failed += 1
-                FileHandle.standardError.write(Data(("AWS profile editor regression failed: " + detail + "\n").utf8))
+                FileHandle.standardError.write(Data(("AWS profile editor regression failed: " + detail + where_ + "\n").utf8))
             }
             func same(_ a: [String: Any]?, _ b: [String: Any]) -> Bool { a.map { NSDictionary(dictionary: $0).isEqual(to: b) } ?? false }
             func object(_ profile: AWSProfileDescriptor) throws -> [String: Any] {
                 try JSONSerialization.jsonObject(with: JSONEncoder().encode(profile)) as! [String: Any]
             }
             typealias Logic = AWSProfileEditorLogic
+            // The whole run repeats with wider and taller text, standing in for other system fonts.
+            let scales: [CGFloat] = [1, 1.08, 1.3]
+            for current in scales {
+            scale = current; AWSProfileEditor.textScaleForTesting = current
 
             // Pasted portal addresses.
             try check(Logic.normalizedStartURL("https://d-1234567890.awsapps.com/start") == "https://d-1234567890.awsapps.com/start", "canonical start URL is kept")
@@ -209,8 +216,19 @@ public final class TDBAWSProfileEditorTests: NSObject {
                         let truncates = [.byTruncatingTail, .byTruncatingMiddle, .byTruncatingHead].contains(cell.lineBreakMode)
                         let needed = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: text.bounds.width, height: 10_000))
                         let cut = needed.width > text.bounds.width + 1.5
-                        try check(needed.height <= text.bounds.height + 1.5 && (!cut || truncates), "text is never clipped without an ellipsis: " + name)
+                        var numbers: String = " [" + (text.identifier?.rawValue ?? "") + " “" + String(text.stringValue.prefix(28)) + "”"
+                        numbers += " needs " + String(Double(needed.width)) + " x " + String(Double(needed.height))
+                        numbers += ", has " + String(Double(text.bounds.width)) + " x " + String(Double(text.bounds.height))
+                        numbers += ", line break mode " + String(cell.lineBreakMode.rawValue) + ", wraps " + String(cell.wraps) + "]"
+                        try check(needed.height <= text.bounds.height + 1.5 && (!cut || truncates), "text is never clipped without an ellipsis: " + name + numbers)
                         if cut { try check(text.toolTip?.isEmpty == false, "shortened text keeps its whole value in a tooltip: " + name) }
+                    }
+                    if let button = control as? NSButton, !(control is NSPopUpButton) {
+                        let need: CGFloat = button.intrinsicContentSize.width
+                        let have: CGFloat = button.alignmentRect(forFrame: button.frame).width
+                        let shortens: Bool = button.lineBreakMode == .byTruncatingMiddle && button.toolTip?.isEmpty == false
+                        let fits: Bool = need <= have + 0.5 || shortens
+                        try check(fits, "a button's title fits: " + name + " [" + button.title + " needs " + String(Double(need)) + ", has " + String(Double(have)) + "]")
                     }
                     if let popup = control as? NSPopUpButton { try check(popup.toolTip == popup.titleOfSelectedItem, "a pop-up shows its whole choice in a tooltip: " + name) }
                     if control.enclosingScrollView == nil {
@@ -219,7 +237,8 @@ public final class TDBAWSProfileEditorTests: NSObject {
                     let label = control.accessibilityLabel() ?? "", title = (control as? NSButton)?.title ?? "", text = (control as? NSTextField).map { $0.isEditable ? "" : $0.stringValue } ?? ""
                     try check(!(label + title + text).isEmpty, "every control is labelled: " + name)
                 }
-                guard let snapshotDirectory else { return }
+                guard let snapshotDirectory, scale == 1 || scale == 1.3 else { return }
+                let name: String = scale == 1 ? name : name + "@1.3"
                 sheet.appearance = NSAppearance(named: .darkAqua)
                 guard let image = content.bitmapImageRepForCachingDisplay(in: content.bounds), let context = NSGraphicsContext(bitmapImageRep: image) else { return }
                 NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = context
@@ -825,6 +844,7 @@ public final class TDBAWSProfileEditorTests: NSObject {
             try check(editor.sharingWarning.isHidden, "the duplicate warning clears with the change")
             editor.close()
 
+            }
             guard failed == 0 else { return false }
             print("AWS profile editor checks passed: \(checks)")
             return true
