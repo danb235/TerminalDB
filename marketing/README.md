@@ -38,6 +38,12 @@ reusable sign-ins. AWS shares selected temporary credentials, never a promise of
 access after expiry or a copy of all AWS login/refresh state. Profile names are
 generic examples; identity and conflict handling must work for anyone's profiles.
 
+Quote a control only by the name the app shows, without its trailing ellipsis:
+Add Mac, Share Sign-In, Take Control, End Session, Use on This Mac, Sign In on
+This Mac, Reauthenticate, Sign In to All, Session Length. Check each name
+against the app sources before publishing. AWS end times are estimates, so say
+"time left" or "estimated", never an exact expiry.
+
 New tabs start locally. Execution stays on the selected workstation, which must
 remain awake and logged in. Session continuity does not survive session-host
 failure, logout, or reboot. Do not claim universal connectivity, provider
@@ -56,19 +62,30 @@ introduce an intermediate download or change the stable URL.
 
 ## Product screenshots
 
-The hero and Claude account sections use native TerminalDB captures:
+The hero, Claude account, and AWS sections use native TerminalDB captures:
 
-- `uploads/terminaldb-native-current.png`
-- `uploads/terminaldb-accounts-current.png`
+- `uploads/terminaldb-native-current.png` (terminal, 1920 × 1264)
+- `uploads/terminaldb-accounts-current.png` (Accounts on the Claude page, 1920 × 1264)
+- `uploads/terminaldb-aws-current.png` (Accounts on the AWS page, 1920 × 1264)
+- `uploads/terminaldb-aws-footer-current.png` (status bar AWS item with its
+  sign-ins open, a 1000 × 680 detail of the same window)
 
-Use the app's isolated visual-QA mode. Accounts, paths, hosts, usage, and reset
+Capture all four in one run from the build being released, so they agree with
+each other. Use the app's isolated QA mode (`TERMINALDB_PEER_QA=1`,
+`TERMINALDB_PEER_EPHEMERAL_IDENTITY=1`, a private `TERMINALDB_PEER_STATE_DIR`,
+`HOME` and `ZDOTDIR`, a fixture `AWS_CONFIG_FILE`, and a fake `aws` named by
+`TERMINALDB_AWS_QA_EXECUTABLE`), drive it with Accessibility actions, and
+capture the window with `screencapture -l` so no pointer is in frame. Accounts, paths, hosts, usage, and reset
 times must be fictional fixtures. Never capture real terminal contents, identity
 fingerprints, account identifiers, tokens, passwords, or pairing material. Refresh
 the captures when the native interface changes, and update each image's width,
-height, and alternative text. The test reads the PNG dimensions directly.
+height, and alternative text. The test reads the PNG dimensions directly. Set
+`SCREENSHOT_VERSION` in `test_site.py` and each image's `?v=` value to the
+release version so browsers replace cached captures.
 
-The AWS profile card is a labeled illustration, not a screenshot or interactive
-account form. It does not collect credentials or simulate an actual sign-in.
+AWS fixtures use `company-sso` and `partner-sso` sign-ins, `development`,
+`staging`, `production` and `sandbox` profiles, repeated-digit account numbers,
+and `example.com` portals. The page has no AWS illustration or account form.
 
 ## Deployment
 

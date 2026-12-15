@@ -15,7 +15,11 @@ DOWNLOAD = "https://github.com/danb235/TerminalDB/releases/latest/download/Termi
 SCREENSHOTS = {
     "uploads/terminaldb-native-current.png",
     "uploads/terminaldb-accounts-current.png",
+    "uploads/terminaldb-aws-current.png",
+    "uploads/terminaldb-aws-footer-current.png",
 }
+# Set to the release version when the release is cut. Every screenshot URL carries it.
+SCREENSHOT_VERSION = "NEXT"
 
 
 class SiteParser(HTMLParser):
@@ -109,6 +113,9 @@ def main() -> None:
         "Claude subscription", "Anthropic API key", "not notarized",
         "Apple Silicon (M1 or later)", "macOS 13+", "SHA-256",
         "0.6.7 or earlier", "one-time manual update",
+        "add, edit, and delete", "keeps a private backup", "Reauthenticate",
+        "Sign In to All", "Session Length", "Use on This Mac", "Sign In on This Mac",
+        "Workstations → Add Mac",
     ]
     for fragment in required_copy:
         check(fragment in visible, f"missing product boundary or feature: {fragment}")
@@ -119,6 +126,9 @@ def main() -> None:
         "100% secure", "arrives in the next", "releases/download/v0.", "releases/tag/v0.",
         "stelao", "guideline", "192.168.",
         "Apple Silicon + Intel", "universal download", "macOS-universal.zip", "x86_64",
+        # Controls and wording the app no longer has, and the retired AWS illustration.
+        "Check Access", "Copy Profile Name", "Sign In Here", "Usage &amp; Settings", "live countdown",
+        "profile-example", "aws-panel", "Illustration.",
     ]:
         check(fragment.lower() not in html.lower(), f"obsolete, private, or user-specific content: {fragment}")
     check("app.terminaldb.app" not in headers and "auth.terminaldb.app" not in headers, "obsolete cloud endpoint in headers")
@@ -149,15 +159,15 @@ def main() -> None:
     check("max-width: 480px" in css and "max-width: 800px" in css, "mobile/tablet layout rules missing")
 
     screenshot_sources = {urlparse(image.get("src", "")).path for image in parser.images if image.get("class") == "app-screenshot"}
-    check(screenshot_sources == SCREENSHOTS, "expected both current native product screenshots")
-    check(len(parser.images) == 3, "expected two screenshots and one decorative logo")
+    check(screenshot_sources == SCREENSHOTS, "expected the four current native product screenshots")
+    check(len(parser.images) == 5, "expected four screenshots and one decorative logo")
     for image in parser.images:
         source_url = urlparse(image.get("src", ""))
         source = source_url.path
         check((ROOT / source).is_file(), f"missing image: {source}")
         check(bool(image.get("width") and image.get("height")), f"image has no intrinsic dimensions: {source}")
         if source in SCREENSHOTS:
-            check(source_url.query == "v=0.6.5", f"screenshot cache version missing: {source}")
+            check(source_url.query == f"v={SCREENSHOT_VERSION}", f"screenshot cache version missing: {source}")
             check(bool(image.get("alt", "").strip()), f"screenshot needs alternative text: {source}")
             actual = png_size(ROOT / source)
             declared = (int(image["width"]), int(image["height"]))
@@ -165,6 +175,11 @@ def main() -> None:
             check(actual[0] >= 1000 and actual[1] >= 600, f"screenshot is too small to show native details: {source}")
         else:
             check(image.get("alt") == "", "decorative wordmark image must not repeat its link label")
+
+    for selector in [".aws-panel", ".profile-example", ".profile-state", ".panel-heading"]:
+        check(selector not in css, f"dead illustration style remains: {selector}")
+    unused = {path.name for path in (ROOT / "uploads").iterdir()} - {Path(source).name for source in SCREENSHOTS}
+    check(not unused, f"unreferenced files in uploads: {sorted(unused)}")
 
     secret_pattern = re.compile(r"(?:sk-ant-api|gh[pousr]_|xox[a-z]-|AKIA[0-9A-Z]{16})", re.IGNORECASE)
     for path in ROOT.rglob("*"):

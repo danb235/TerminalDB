@@ -32,7 +32,7 @@ native functionality.
 5. Enable reduced motion and reload. Confirm anchor navigation does not animate.
    Disable JavaScript and repeat navigation and FAQ interaction. At 200% zoom,
    confirm text and controls remain accessible without overlapping.
-6. Inspect both native screenshots at full size. Confirm they show the release
+6. Inspect all four native screenshots at full size. Confirm they show the release
    interface and only synthetic data. Alt text should describe the visible app,
    not an obsolete layout or a long transcription of account values.
 7. Read every heading, description, FAQ, and metadata summary as a first-time
@@ -45,15 +45,17 @@ native functionality.
    guarantee should be implied.
 8. Read the account edge cases. A reusable Claude account added away from home
    syncs on return to approved Macs. Ordinary local sign-ins need Share Sign-In.
-   AWS profiles are detected generically, collisions offer aliases, and cached
-   access expires unless renewed. Unpairing cannot revoke copies already issued.
+   AWS profiles are detected generically and can be added, edited, and deleted
+   in the app, collisions offer aliases, and cached access expires unless
+   renewed. Each sign-in has one button, Sign In or Reauthenticate, and an
+   estimated time left. Unpairing cannot revoke copies already issued.
 9. Confirm download requirements are visible: macOS 13+, Apple Silicon (M1 or later),
    not notarized, GitHub source and checksum verification, and first-launch
    instructions. The download steps explain the one-time manual update from
    0.6.7 or earlier, away from the hero, and retain the stable ZIP URL. Do not
    imply that the app has completed Developer ID notarization.
 10. With browser network inspection, reload and expand FAQ disclosures. The page
-    should request only its own HTML, CSS, favicon, and two screenshots. It should
+    should request only its own HTML, CSS, favicon, and four screenshots. It should
     make no analytics, font CDN, script, account, or terminal connection requests.
     External GitHub requests should occur only after following a link.
 
@@ -191,3 +193,70 @@ Mac only when its shared access is not usable.
 
 The sections above record reviews of earlier builds. They name the Sign In
 Here, Check Access and Details controls of those builds.
+
+## Accuracy audit and native AWS captures, December 15, 2026
+
+Plan: check every sentence of the page against the app sources at the release
+candidate, replace the AWS illustration with native captures, recapture the
+hero and Claude Accounts from the same build, and run the visible plan above
+in a browser at desktop and phone widths.
+
+Automated outcome:
+
+- `python3 marketing/test_site.py` passes. It now expects four screenshots with
+  their real dimensions, the shared cache version, the profile management and
+  one-button renewal copy, and no removed control names or illustration styles.
+
+Copy outcomes (each checked against a string or behavior in the app sources):
+
+- AWS: the section now says profiles can be added, edited, and deleted in the
+  app, that the status bar shows the time left and opens the sign-ins, and
+  that Sign In to All, the reminder, and Session Length exist. The former
+  "live countdown" wording is gone because the status bar item is quiet.
+- The app has no "Usage & Settings" control; the page now says to click Usage
+  in the status bar and open Details. The API key is described where it is
+  set, in AI Chat Settings.
+- Pairing uses the app's own path, TerminalDB → Workstations → Add Mac. The
+  saved address is called the LAN address, as in the Connection sheet.
+- Claude approval is called sharing, as in the app, and Share Sign-In is
+  reached through Details. Switching accounts needs an idle tab.
+- First launch: the Open Anyway button appears only after one blocked launch,
+  so the step now says to open the app once first.
+- A restored workspace tab reconnects only while its session still exists; an
+  ended session offers a new terminal. The page no longer promises a
+  reconnectable placeholder in every case.
+
+Native capture outcomes:
+
+- All four images come from one run of the release candidate in its isolated
+  QA mode with a private home, a fixture AWS configuration, and stand-in `aws`
+  and `claude` executables. No real account, host, path, or terminal content
+  is in frame, and the window capture contains no pointer.
+- Compared with the 0.6.5 captures: Accounts now opens beside the terminal
+  with Claude and AWS pages instead of covering it, and the status bar shows
+  an AWS item with the time left. At the default window size the Refresh Usage
+  and Add Claude Account buttons sit below the fold of the Accounts pane.
+
+Visible browser outcomes (local preview, Chrome through Playwright):
+
+- 1440, 1024, 768, 390, and 320 pixel widths: no horizontal overflow. No
+  clipped text at 1440 pixels or in the 390 pixel screenshots. The AWS section shows the status bar detail beside the copy
+  and the Accounts capture full width at desktop sizes; both stack at 768
+  pixels and below.
+- All five images load and keep their aspect ratio (1920 × 1264 and
+  1000 × 680).
+- Header links and the logo land their sections 104 pixels from the top,
+  below the 75 pixel sticky header.
+- FAQ: the first disclosure opened with Enter and the second with Space after
+  Tab, with a visible focus outline. All eight are native disclosures.
+- The page requested only its HTML, stylesheet, favicon, and four screenshots.
+  It has no scripts or forms.
+- The three download links are identical and the URL redirects to the
+  latest release asset. The GitHub source, issues, license, release, AWS
+  sharing, and security model links each return a page.
+
+Not executed or still pending:
+
+- OS reduced-motion setting, JavaScript-disabled browsing, and 200% zoom.
+- The public site still serves the previous page until this change deploys.
+- Screenshot URLs use `?v=NEXT` until the release version is known.
