@@ -238,7 +238,9 @@ and are shown with "about". A note under the list says so: "Times marked
 
 Signing in again without ending the session does not move its end time,
 because AWS keeps the original end. Use **Reauthenticate** when you want a
-new full-length SSO session.
+new full-length SSO session. Once the estimated end has passed, a sign-in
+you complete in TerminalDB is timed from then, and it does not count as the
+earlier session having outlived its estimate.
 
 ## Profiles
 
