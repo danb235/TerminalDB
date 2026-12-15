@@ -9,27 +9,28 @@ and TerminalDB uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Show when your AWS sign-ins end in the terminal footer, quietly. With more
-  than an hour left it shows only the soonest end, such as `AWS · 8h`. In a
-  sign-in's last hour it names the sign-in and counts minutes, then minutes
-  and seconds in the last ten minutes. The text is highlighted when 30
-  minutes or less remain. An ended sign-in reads `AWS · Sign in to` its name,
-  and several read `AWS · Sign in · 2`.
+- See when your AWS sign-ins end in the terminal footer. It stays quiet while
+  nothing needs you: with more than an hour left it shows only the soonest
+  end, such as `AWS · 8h`. In a sign-in's last hour it names the sign-in and
+  counts minutes, then minutes and seconds in the last ten minutes, and the
+  text is highlighted when 30 minutes or less remain. When a sign-in has
+  ended it reads `AWS · Sign in to` and the name, or `AWS · Sign in · 2` for
+  several. A sign-in that ended more than a day ago does not raise the footer
+  by itself.
 - Click **AWS** in the footer for a popover with one row per sign-in, each
-  with **Sign In**, **Reauthenticate** or **Cancel**, and **Manage AWS
-  Profiles…** to open Accounts. It can be used from the keyboard. Sign-ins
-  that need you are listed first, then one in progress, then those in their
-  last hour, then the rest by time left.
-- Open the same popover with **AWS Sign-Ins…** in the TerminalDB menu, or
-  Control Command A.
-- Sign in to every AWS sign-in that needs it, one browser sign-in at a time,
-  with **Sign In to All** in the popover and in Accounts, or **Sign In to All
-  AWS Sign-Ins** in the TerminalDB menu. The sign-ins run in the order the
-  popover lists them. **Cancel** on the running sign-in stops the rest.
-- Remind you with a notification about 15 minutes before an AWS sign-in on
-  this Mac ends, with a button that renews that sign-in. Reminders are on by
-  default, macOS asks for notification permission first, and **Remind Me
-  Before Sign-Ins End** in the popover turns them off.
+  with **Sign In**, **Reauthenticate** or **Cancel**. Sign-ins that need you
+  are listed first, then those that end soonest. **Manage AWS Profiles…**
+  opens Accounts. The popover also opens with **AWS Sign-Ins…** in the
+  TerminalDB menu or Control Command A, and it can be used from the keyboard.
+- Sign in to every AWS sign-in that needs it with **Sign In to All**, in the
+  popover, in Accounts, or as **Sign In to All AWS Sign-Ins** in the
+  TerminalDB menu. One browser sign-in runs at a time. A sign-in waiting for
+  its turn reads "Waiting to sign in…", Accounts shows the progress wherever
+  you started, and **Cancel** on the running sign-in stops the rest.
+- Get a notification about 15 minutes before an AWS sign-in on this Mac
+  ends, with a **Reauthenticate** button that renews that sign-in. Reminders
+  are on by default, macOS asks for notification permission first, and
+  **Remind Me Before Sign-Ins End** in the popover turns them off.
 - Add an AWS IAM Identity Center sign-in with **Add…**: enter its start URL,
   Region and a name, sign in, then pick accounts and roles from a list loaded
   from AWS. Each one becomes a profile. **Add Profiles…** adds more later.
@@ -37,17 +38,17 @@ and TerminalDB uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   written only after the browser sign-in succeeds.
 - Edit and delete AWS sign-ins and profiles with **Edit Sign-In…**, **Remove
   Sign-In…**, **Edit…** and **Delete Profile…**. Changes are written to
-  `~/.aws/config` on this Mac atomically, with a private backup, and keep your
-  comments and unknown settings. An edit that stops sharing a profile warns
-  you first.
-- Say in the **Remove Sign-In…** and **Delete Profile…** confirmations that a
-  backup of the previous file is kept in TerminalDB's private AWS backups,
-  and open that folder with **Show Backups in Finder** on This Mac. The
-  folder's location is never sent to another Mac.
-- Tell you in **Edit…** when another profile already uses the account and
-  role you chose. You can still save, and both profiles give the same access.
+  `~/.aws/config` on this Mac safely and keep your comments and unknown
+  settings. An edit that stops sharing a profile warns you first, and these
+  items are unavailable while a browser sign-in is running.
+- Keep a private backup of your AWS configuration before each change. The
+  confirmations for removing a sign-in or a profile say so and offer **Show
+  Backups in Finder**.
 - Check AWS access automatically after each sign-in and about hourly while
   signed in. Checks never share a profile or open a browser.
+- Name the profiles behind a problem that signing in cannot fix, such as
+  denied access. The footer reads, for example, `AWS · Access denied`, and
+  the popover lists them under **Profiles that need attention**.
 - Estimate when an AWS console sign-in ends, 12 hours after sign-in by
   default, and set its length with **Session Length**.
 - Enter any session length from 15 minutes to 90 days with **Custom…** in
@@ -61,7 +62,7 @@ and TerminalDB uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   its kind, one line with its state and the time left, and one button:
   **Sign In**, **Reauthenticate**, or **Cancel**.
 - Collapse an SSO sign-in's profiles under it. Click the profile count to
-  show them; the choice is remembered. A collapsed sign-in still reports
+  show them. The choice is remembered, and a collapsed sign-in still reports
   profiles that need attention.
 - Replace **Extend…** with **Reauthenticate**, a visible button on a signed-in
   sign-in. It ends only that SSO session and opens the browser for a full
@@ -70,45 +71,35 @@ and TerminalDB uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Mark estimated end times with "about", because AWS does not report when a
   session ends. A sign-in that TerminalDB first sees already signed in shows
   no end time until your next sign-in.
-- Lengthen the estimated session length when a session demonstrably outlives
-  it, as well as shortening it when AWS ends a session early. A session that
-  ends within 15 minutes teaches nothing, and a single end at under half the
-  estimate is treated as a one-off unless it repeats. A length you set is
-  never changed.
-- Show a sign-in as signed out as soon as its cached token has expired and
+- Improve the estimated session length over time. It grows when a session
+  outlives it and shrinks when AWS ends a session early. A session that ends
+  within 15 minutes teaches nothing, and a single early end is treated as a
+  one-off unless it repeats. A sign-in you complete after the estimated end
+  has passed starts a fresh clock. A length you set is never changed.
+- Show a sign-in as signed out as soon as its saved sign-in has expired and
   cannot be renewed, without waiting for the next access check.
-- Show `AWS · Sign in` in the footer when no AWS sign-in is signed in.
-- Sign an SSO sign-in out when its start URL or SSO Region is edited, because
-  the old session does not belong to the new portal.
-- Show **Checking…** on a profile while its access check is queued or
-  running, and **Checked after sign-in** under a signed-out sign-in.
 - Make AWS profile rows compact. A healthy profile is one line with **Ready**
   at the right, and a profile with something to do takes a second line. A
-  profile shared from this Mac carries a small marker.
-- List two profile names that use the same account and role as separate rows,
-  each with its own **Edit…** and **Delete Profile…**, which act on exactly
-  that row's name.
+  profile reads **Checking…** while its access is being checked.
+- List two profile names that use the same account and role as separate rows.
+  **Edit…** and **Delete Profile…** act on exactly the name you chose.
+- Move sharing from a row button to each profile's actions menu, as **Share
+  with Approved Macs** and **Stop Sharing…**. A profile shared from this Mac
+  carries a small marker, and the **Stop Sharing…** confirmation says in
+  plain words what is removed. The Sharing page is unchanged.
+- Signing in never starts sharing a profile.
 - Show a message under the AWS list only for a failure, something you must
   do, or a sign-in attempt that did not sign in. Progress and success are
   shown on the sign-in itself.
-- Place the **Choose Macs** row below the sign-ins and **Other profiles**.
-- Line up role names and profile names in two columns when adding profiles,
-  and wrap a long profile name so all of it stays visible.
-- Write the reason beside **Add…** when the AWS configuration cannot be
-  changed, for example when its folder is read-only, instead of only in a
-  tooltip.
-- Show one **Cancel** for a running sign-in, on that sign-in.
+- Say why the AWS configuration cannot be changed, for example when its
+  folder is read-only, in writing beside **Add…** instead of only in a
+  tooltip. When it cannot be used at all, the empty page says so at its top.
+- Keep sign-in and profile management on the Mac that owns the
+  configuration. **Add…**, editing, deleting, **Reauthenticate** and
+  **Session Length** are not offered for a remote Mac.
 - Title the standalone window **AWS Access on** followed by the Mac's name.
-- Move sharing from a row button to each profile's actions menu, as **Share
-  with Approved Macs** and **Stop Sharing…**. The Sharing page is unchanged.
-  An unshared working profile reads **Ready**.
-- Signing in never starts sharing a profile.
-- Stop asking for sign-in in the footer for a sign-in that ended more than a
-  day ago. It stays listed in the popover.
-- Keep sign-in and profile management on the Mac that owns the configuration.
-  **Add…**, editing, deleting, **Reauthenticate** and **Session Length** are
-  not offered for a remote Mac, and adding, editing and deleting are disabled
-  with the reason when `~/.aws/config` is not safely writable.
+- Name the automatic session length in the menu, for example "Automatic: 8
+  hours (AWS default)", and spell "canceled" the same way everywhere.
 
 ### Removed
 
@@ -125,18 +116,15 @@ and TerminalDB uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- When a new AWS sign-in is saved but signing in cannot start, say so, and
-  let **Continue** start the sign-in without saving it again.
-- Carry out an AWS profile or sign-in removal that you confirm while another
-  AWS change is finishing, instead of asking you to try again.
-- Show the AWS SSO session header, with its visible **Sign In** button and end
-  time. Since 0.6.12 it never appeared, because the session data was dropped
-  before it reached the Accounts pane.
+- Show the AWS SSO sign-in header, with its **Sign In** button and end time.
+  Since 0.6.12 it never appeared in the Accounts pane.
 - Support an `~/.aws/config` that is a symbolic link, as dotfile managers
   make. TerminalDB reads the file the link leads to and writes edits beside
   that file, so the link stays a link. Editing is turned off, with the reason,
   when the link leads into a folder that is read-only or not yours alone, or
   to a file that does not exist.
+- Stop cutting off button titles on the AWS and Claude pages of Accounts on
+  systems that draw text wider.
 - Recover when a background service fails to start, for example after a macOS
   update, instead of showing **Reconnecting** indefinitely. TerminalDB confirms
   that each service answers, registers a stopped one again, and **Try Now**

@@ -26,10 +26,37 @@ current tab's execution Mac. It stays quiet while nothing needs you:
 - When a sign-in has ended it reads `AWS · Sign in to company-sso`. When an
   estimated end time has passed it reads `AWS · company-sso may have ended`.
   When two or more sign-ins need you it reads `AWS · Sign in · 2`.
+- When a profile has a problem that signing in cannot fix, it names the
+  problem, for example `AWS · Access denied`. If a sign-in is in its last
+  hour, its time follows when there is room: `AWS · Access denied · 42m`.
 - When no sign-in is signed in and none ended recently it reads
   `AWS · Sign in`, without the attention color.
 - When the footer is short of room, a long name is shortened in its middle,
   and then the name is left out (`AWS · 42m`, `AWS · Sign in`).
+
+When more than one of these applies, the footer shows the most pressing one,
+in this order:
+
+1. A sign-in that needs a sign-in.
+2. A sign-in in its last ten minutes.
+3. A profile problem.
+4. A sign-in in its last hour.
+5. The quiet time left.
+
+While a browser sign-in is running, the footer reads `AWS · Signing in…`.
+
+One rule decides which sign-ins need a sign-in, and the footer, the popover,
+**Sign In to All**, the app menu and **Accounts → AWS** all use it, so their
+counts agree. A sign-in needs a sign-in when it was signed in on this Mac
+before and is not signed in now: it is signed out, its state is unknown, or
+its expected end has passed. Two cases are treated differently:
+
+- A sign-in that was never signed in on this Mac is not counted. It is only
+  an offer, listed in the popover under **Not signed in**.
+- A sign-in that ended more than a day ago still counts, and **Sign In to
+  All** includes it. It does not make the footer ask for a sign-in by itself,
+  because you are probably not using it now. Once the footer asks because of
+  another sign-in, its number is the full count.
 
 Click **AWS** to open the sign-ins popover above it. You can also choose
 **TerminalDB → AWS Sign-Ins…** or press Control Command A. The popover has:
@@ -69,30 +96,41 @@ no sign-in buttons, no **Sign In to All** and no reminder setting, and it says
 that sign-ins are renewed on that Mac. When the Mac has no sign-ins yet,
 clicking **AWS** opens **Accounts → AWS** directly.
 
-The footer only reminds you about sign-ins you are using. A sign-in that
-ended more than a day ago, or that was never signed in on this Mac, stays out
-of the footer text. It is still listed in the popover, with **Sign In**. If a
-profile has a problem that signing in cannot fix, such as denied access, the
-footer shows that problem and the sign-in states stay in the popover and
-tooltip.
+When the footer shows a profile problem, the popover has a block below its
+rows headed **Profiles that need attention**. It lists up to four profiles by
+name with what is wrong, for example "analytics · AWS access denied", and
+then "and 2 more" when there are more. Open **Accounts → AWS** to see them
+all.
 
 ### Sign In to All
 
 When several sign-ins need you, one action signs in to each of them in turn.
 Only one browser sign-in runs at a time, and the next starts when the
-previous one is over, whether it succeeded or failed. From the popover and
-the app menu, the sign-ins run in the order the popover lists them.
-**Cancel** on the running sign-in stops the rest.
+previous one is over, whether it succeeded or failed. The sign-ins run in
+the order the popover lists them. **Cancel** on the running sign-in stops the
+rest. A sign-in that was never signed in on this Mac is not part of a run.
 
-- In the popover, choose **Sign In to All (2)**. Sign-ins that are waiting
-  for their turn read "Waiting to sign in…".
+You can start it in three places:
+
+- In the popover, choose **Sign In to All (2)**.
 - In **Accounts → AWS**, a line above the list reads, for example, "3
-  sign-ins need you to sign in." with a **Sign In to All** button. While it
-  runs, the line says which sign-in is in progress, for example "Signing in
-  to company-sso (2 of 3)."
+  sign-ins need you to sign in." with a **Sign In to All** button.
 - In the app menu, choose **TerminalDB → Sign In to All AWS Sign-Ins**. It is
   available when at least one sign-in on this Mac needs a sign-in and none is
   running.
+
+There is one run for this Mac, wherever you start it, and every place shows
+the same progress:
+
+- A sign-in that is waiting for its turn reads "Waiting to sign in…", in
+  the popover and on its header in **Accounts → AWS**. It shows no button
+  while it waits.
+- The sign-in whose turn has come reads "Starting sign-in…" on its header
+  until its browser sign-in shows as running.
+- The line above the list in **Accounts → AWS** says which sign-in is in
+  progress, for example "Signing in to company-sso (2 of 3). Cancel on that
+  sign-in stops the rest." It appears also when you started the run from the
+  popover or the app menu.
 
 The popover and the panel offer the button when two or more sign-ins need a
 sign-in. With one, use its own **Sign In** button.
@@ -103,8 +141,9 @@ TerminalDB shows a macOS notification about 15 minutes before a sign-in on
 this Mac is expected to end, for example "company-sso ends in about 15
 minutes".
 
-- The notification has one button, **Reauthenticate** or **Sign In**, which
-  renews exactly that sign-in. Clicking the notification itself brings
+- The notification has one button, **Reauthenticate**, which renews exactly
+  that sign-in. It reads the same as the sign-in's button in the popover,
+  for SSO and console sign-ins alike. Clicking the notification itself brings
   TerminalDB forward and opens the popover on that sign-in.
 - Reminders are on by default. macOS asks for permission to show
   notifications the first time there is a reminder to schedule. If you
@@ -216,6 +255,8 @@ and are shown with "about". A note under the list says so: "Times marked
 - The default length is AWS's standard 8 hours for an SSO sign-in and 12
   hours for a console sign-in.
 - Open the sign-in's actions menu and choose **Session Length** to set it.
+  The first item names the automatic length, for example "Automatic: 8 hours
+  (AWS default)".
   Choose **Automatic**, a preset from 1 hour to 90 days, or **Custom…** to
   enter any length from 15 minutes to 90 days as a number of minutes, hours
   or days. Match the length your AWS administrator set.
@@ -296,7 +337,12 @@ button.
 A profile's actions menu contains, when they apply:
 
 - **Share with Approved Macs**: share this profile's access.
-- **Stop Sharing…**: stop sharing it, after a confirmation.
+- **Stop Sharing…**: stop sharing it, after a confirmation. The
+  confirmation says that this stops sharing the access from This Mac and
+  removes the profile names TerminalDB added for it, that their original
+  settings are restored when safe, and that other AWS profiles stay
+  unchanged. Temporary credentials already copied to other Macs remain valid
+  until AWS expires or revokes them.
 - **Sign In on This Mac…**: for a received profile whose shared access is
   not usable.
 - **Use Another Profile Name…**: add another local name for received access.
@@ -454,7 +500,8 @@ expires them.
   in Finder** in a removal confirmation opens the folder. Its location is
   used only by this Mac's own windows and is never sent to another Mac.
 - Comments, unknown settings and unrelated sections are preserved exactly.
-- Changes are refused while a browser sign-in is in progress.
+- Changes are not made while a browser sign-in is in progress. See
+  [When these controls are unavailable](#when-these-controls-are-unavailable).
 
 ### When these controls are unavailable
 
@@ -470,6 +517,15 @@ expires them.
   the file is a link into a folder that is read-only or that other users can
   change, or the file is a link to a file that does not exist. Signing in,
   session length and sharing keep working.
+- **During a browser sign-in.** **Edit…**, **Delete Profile…**, **Edit
+  Sign-In…** and **Remove Sign-In…** are disabled while any browser sign-in
+  is running. Their tooltip reads "Available when the sign-in in progress
+  finishes or is canceled."
+- **When the configuration cannot be used and no profiles are listed.** The
+  empty page says so at its top, in place of the invitation to add a
+  sign-in. It is headed "TerminalDB cannot use the AWS configuration on This
+  Mac", gives the reason, and ends "Profiles appear here, and Add becomes
+  available, once that is resolved."
 - **When a sign-in is defined in a way TerminalDB does not change.** Its menu
   offers **Add Profiles…** only. Edit it in the configuration file.
 

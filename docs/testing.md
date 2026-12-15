@@ -66,6 +66,41 @@ Visual QA should verify:
 - keyboard focus, VoiceOver labels, contrast, truncation, and scroll behavior
 - the app icon at Finder, Dock, About, and alert sizes
 
+## QA runs stay out of the way
+
+A QA run is the app started with `TERMINALDB_PEER_QA=1` or with one of the
+flags `--terminal-qa`, `--visual-qa` or `--background-tab-qa`. The self tests
+(`--self-test`, `--peer-self-test`) count as test runs too.
+
+**Background mode.** Add `TERMINALDB_QA_BACKGROUND=1` to a QA run to keep it
+behind everything else on a Mac that is in use:
+
+```sh
+TERMINALDB_PEER_QA=1 TERMINALDB_QA_BACKGROUND=1 build/TerminalDB.app/Contents/MacOS/TerminalDB
+```
+
+- The app never activates itself and never puts a window above another
+  app's. Its windows, sheets, alerts and popovers open at the back, below the
+  normal window level.
+- A screen capture by window id and Accessibility still reach those windows,
+  so a visible QA pass can press the real controls and read the result.
+- The variable must be exactly `1`, and it counts only in a QA run. The
+  installed app ignores it and always comes forward when asked.
+- A self-test run shows nothing on screen at all, with or without the
+  variable.
+- One known limit: macOS may slow the timers of an app whose windows are all
+  hidden, so a once a second countdown can advance in jumps. Judge tick rates
+  in a normal run.
+
+**Preferences.** A QA or self-test run never writes into the installed app's
+preferences (`com.terminaldb.app`). It keeps its preferences in a folder of
+its own under the temporary directory, named `terminaldb-qa-preferences-`
+followed by its process id, and removes the folder when the run ends. A
+later QA or self-test run also clears what earlier such runs left behind.
+Because the folder belongs to one process, a setting does not survive
+quitting and reopening a QA app. Check persistence across launches in the
+installed app.
+
 ## User-perspective acceptance QA
 
 For every user-visible feature, write a short journey-based QA plan before the
