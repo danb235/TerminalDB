@@ -199,7 +199,7 @@ public final class TDBAWSFooterPresentationTests: NSObject {
         try check(value["spoken"] as? String == "console-admin, 2 hours 1 minute left. alpha-sso, 5 hours left" && near(refresh(value), 1861), "every sign-in is spoken")
         try check(detail(value).hasPrefix("console-admin: signed in, 2 h 1 min left, until ") && detail(value).contains(" alpha-sso: signed in, 5 h left, until about ") &&
                   detail(value).contains(TDBAWSFooterPresentation.estimateNote), "the tooltip describes every sign-in")
-        try check(rows(value).map { $0["title"] as? String ?? "" } == ["alpha-sso", "console-admin"], "rows keep the catalog order")
+        try check(rows(value).map { $0["title"] as? String ?? "" } == ["console-admin", "alpha-sso"], "healthy rows are ordered by time left")
         try check(actions(value).allSatisfy { $0["title"] as? String == "Reauthenticate" && $0["enabled"] as? Bool == true }, "both can reauthenticate")
         var third = sso("zeta-sso", left: 9 * 3600 + 30); third["id"] = "third"
         value = footer([sso("alpha-sso", left: 5 * 3600 + 10), console(left: 2 * 3600 + 40), third])
@@ -306,7 +306,7 @@ public final class TDBAWSFooterPresentationTests: NSObject {
 
         // Payloads.
         value = footer(pair)
-        actionRows = actions(value)
+        actionRows = Array(actions(value).reversed())     // alpha-sso, then console-admin
         var payload = actionRows[0]["payload"] as? [String: Any] ?? [:]
         try check(actionRows[0]["operation"] as? String == "aws.signIn.start" && payload.count == 2 &&
                   payload["ssoSession"] as? String == "alpha-sso" && payload["restart"] as? Bool == true, "restart is sent when the session can restart")
@@ -351,33 +351,58 @@ public final class TDBAWSFooterPresentationTests: NSObject {
         var endedRow = sso("beta-sso", state: "signedOut", ended: -600); endedRow["id"] = "beta"
         value = footer([unused, sso("alpha-sso", left: 8 * 3600), endedRow, console(left: 581)])
         var list = rows(value)
-        try check(list.map { $0["title"] as? String ?? "" } == ["alpha-sso", "beta-sso", "console-admin", "unused-sso"], "sign-ins never used here follow the others")
+        try check(list.map { $0["title"] as? String ?? "" } == ["beta-sso", "console-admin", "alpha-sso", "unused-sso"], "what needs the person leads, and sign-ins never used here come last")
         try check(list.map { $0["group"] as? String ?? "" } == ["main", "main", "main", "unused"], "the unused group")
-        try check((list[0]["state"] as? String)?.hasPrefix("8 h left · until about ") == true && list[0]["attention"] as? Bool == false, "a healthy row")
-        try check((list[1]["state"] as? String)?.hasPrefix("Signed out · ended ") == true && list[1]["attention"] as? Bool == true, "an ended row")
-        try check((list[2]["state"] as? String)?.hasPrefix("9:41 left · until ") == true && (list[2]["state"] as? String)?.contains("about") == false && list[2]["attention"] as? Bool == true, "a row in its last ten minutes counts seconds")
+        try check((list[2]["state"] as? String)?.hasPrefix("8 h left · until about ") == true && list[2]["attention"] as? Bool == false, "a healthy row")
+        try check((list[0]["state"] as? String)?.hasPrefix("Signed out · ended ") == true && list[0]["attention"] as? Bool == true, "an ended row")
+        try check((list[1]["state"] as? String)?.hasPrefix("9:41 left · until ") == true && (list[1]["state"] as? String)?.contains("about") == false && list[1]["attention"] as? Bool == true, "a row in its last ten minutes counts seconds")
         try check(list[3]["state"] as? String == "Not signed in" && list[3]["attention"] as? Bool == false, "an unused row")
-        try check(list.map { ($0["action"] as? [String: Any])?["title"] as? String ?? "" } == ["Reauthenticate", "Sign In", "Reauthenticate", "Sign In"], "row buttons")
-        try check(list.map { $0["needsSignIn"] as? Bool ?? false } == [false, true, false, false] && value["signInAllCount"] as? Int == 1, "an unused sign-in is not part of Sign In to All")
-        try check(((list[0]["action"] as? [String: Any])?["payload"] as? [String: Any])?["restart"] as? Bool == true &&
-                  (list[1]["start"] as? [String: Any])?["restart"] == nil && (list[0]["action"] as? [String: Any])?["hint"] as? String == "Reauthenticate alpha-sso", "row payloads")
+        try check(list.map { ($0["action"] as? [String: Any])?["title"] as? String ?? "" } == ["Sign In", "Reauthenticate", "Reauthenticate", "Sign In"], "row buttons")
+        try check(list.map { $0["needsSignIn"] as? Bool ?? false } == [true, false, false, false] && value["signInAllCount"] as? Int == 1, "an unused sign-in is not part of Sign In to All")
+        try check(((list[2]["action"] as? [String: Any])?["payload"] as? [String: Any])?["restart"] as? Bool == true &&
+                  (list[0]["start"] as? [String: Any])?["restart"] == nil && (list[2]["action"] as? [String: Any])?["hint"] as? String == "Reauthenticate alpha-sso", "row payloads")
         try check(near(rowsRefresh(value), 1), "open rows follow the fastest countdown")
         var lapsedRow = sso("gamma-sso", left: -30); lapsedRow["id"] = "gamma"
         var unknownRow = sso("delta-sso", state: "unknown", signedIn: false); unknownRow["id"] = "delta"
         value = footer([endedRow, lapsedRow, unknownRow, unused, sso("alpha-sso")])
         list = rows(value)
         try check(list.map { $0["needsSignIn"] as? Bool ?? false } == [true, true, true, false, false] && value["signInAllCount"] as? Int == 3, "ended, possibly ended and unknown sign-ins need a sign-in")
-        try check((list[1]["state"] as? String)?.hasPrefix("May have ended · about ") == true && list[2]["state"] as? String == "Status unknown" && list[3]["state"] as? String == "Signed in", "row state lines")
-        try check(list.map { $0["phase"] as? String ?? "" } == ["ended", "lapsed", "unknown", "signedIn", "never"], "row phases")
+        try check((list[2]["state"] as? String)?.hasPrefix("May have ended · about ") == true && list[1]["state"] as? String == "Status unknown" && list[3]["state"] as? String == "Signed in", "row state lines")
+        try check(list.map { $0["phase"] as? String ?? "" } == ["ended", "unknown", "lapsed", "signedIn", "never"], "row phases")
         var unusedTwo = sso("other-sso", state: "signedOut", signedIn: false); unusedTwo["id"] = "unused-2"
         value = footer([unused, unusedTwo])
         list = rows(value)
         try check(list.allSatisfy { $0["group"] as? String == "main" && $0["needsSignIn"] as? Bool == true } && value["signInAllCount"] as? Int == 2, "with nothing ever signed in, every sign-in is listed plainly and can be signed in together")
         value = footer([sso("alpha-sso", state: "signingIn"), endedRow])
         list = rows(value)
-        try check(list[0]["state"] as? String == "Signing in…" && (list[0]["action"] as? [String: Any])?["title"] as? String == "Cancel" &&
-                  (list[1]["action"] as? [String: Any])?["enabled"] as? Bool == false && list[1]["needsSignIn"] as? Bool == true, "rows while a sign-in runs")
+        try check(list[1]["state"] as? String == "Signing in…" && (list[1]["action"] as? [String: Any])?["title"] as? String == "Cancel" &&
+                  (list[0]["action"] as? [String: Any])?["enabled"] as? Bool == false && list[0]["needsSignIn"] as? Bool == true, "rows while a sign-in runs")
         try check(rows(footer(nil)).isEmpty && rows(footer(live, state: "loading")).isEmpty, "no rows without sign-ins")
+
+        // Row order: what needs the person first, then healthy by time left.
+        func named(_ name: String, _ value: [String: Any]) -> [String: Any] { var copy = value; copy["id"] = "order-" + name; return copy }
+        func names(_ value: [String: Any]) -> [String] { rows(value).map { $0["title"] as? String ?? "" } }
+        let ordered = [named("healthy-late", sso("healthy-late", left: 9 * 3600)), named("no-end", sso("no-end")),
+                       named("unused", sso("unused", state: "signedOut", signedIn: false)), named("healthy-soon", sso("healthy-soon", left: 2 * 3600)),
+                       named("ending-late", sso("ending-late", left: 50 * 60)), named("running", sso("running", state: "signingIn")),
+                       named("ending-soon", sso("ending-soon", left: 5 * 60)), named("zulu-ended", sso("zulu-ended", state: "signedOut", ended: -60)),
+                       named("alpha-lapsed", sso("alpha-lapsed", left: -30)), named("mike-unknown", sso("mike-unknown", state: "unknown", signedIn: false))]
+        value = footer(ordered)
+        try check(names(value) == ["alpha-lapsed", "mike-unknown", "zulu-ended", "running", "ending-soon", "ending-late", "healthy-soon", "healthy-late", "no-end", "unused"],
+                  "rows that need the person come first, then healthy ones by time left")
+        try check(names(footer(Array(ordered.reversed()))) == names(value), "the order does not depend on the catalog order")
+        try check(value["signInAllCount"] as? Int == 3 && rows(value).prefix(3).allSatisfy { $0["needsSignIn"] as? Bool == true } &&
+                  rows(value).dropFirst(3).allSatisfy { $0["needsSignIn"] as? Bool == false }, "Sign In to All counts only the rows that need it, and they lead")
+        value = footer([named("b", sso("Bravo", left: 4 * 3600)), named("c", sso("charlie", left: 4 * 3600)), named("a", sso("alpha", left: 4 * 3600))])
+        try check(names(value) == ["alpha", "Bravo", "charlie"], "equal time left is ordered by name, whatever the case")
+        value = footer([named("b", sso("bravo", state: "signedOut", ended: -10)), named("a", sso("alpha", state: "signedOut", ended: -9000)), named("h", sso("aaa", left: 3 * 3600))])
+        try check(names(value) == ["alpha", "bravo", "aaa"], "ended sign-ins are ordered by name and lead a healthy one")
+        value = footer([named("x", sso("same", left: 4 * 3600)), named("w", sso("same", left: 4 * 3600))])
+        try check(rows(value).map { $0["id"] as? String ?? "" } == ["order-x", "order-w"], "identical names keep the catalog order")
+        value = footer([named("h", sso("healthy", left: 3601)), named("e", sso("ending", left: 3600))])
+        try check(names(value) == ["ending", "healthy"], "the last hour is where a sign-in starts to lead")
+        value = footer([named("z", sso("zulu", state: "signedOut", signedIn: false)), named("a", sso("alpha", state: "signedOut", signedIn: false))])
+        try check(names(value) == ["alpha", "zulu"] && value["signInAllCount"] as? Int == 2, "with nothing signed in the rows are ordered by name")
 
         // Sign In to All: one sign-in at a time, in the order shown.
         func step(_ chain: TDBAWSSignInChain, _ signIns: [[String: Any]], after seconds: Double) -> [String: Any]? {
