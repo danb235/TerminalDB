@@ -565,4 +565,129 @@ Cleanup:
 
 ## Outcomes
 
-Pending.
+Visible pass of 2026-12-15, on one Mac, with an isolated QA app (private home,
+private state folder, fixture AWS configuration, fake AWS CLI, private shell
+startup folder). Every control was driven through Accessibility presses aimed
+at the QA app, and every result was read from a capture of the QA app's own
+windows. No keystrokes, pointer movement or global clicks were used. The first
+part ran on build 6d699e7. The rest ran on build 46d4b76 in QA background
+mode, where the app never came forward.
+
+Background mode itself: the frontmost app did not change at launch or when
+the Accounts pane, a sheet, the popover, a menu or an alert opened.
+Accessibility still reached the app menu, and the popover stayed open while
+the app was inactive. One limit: the once a second countdown advanced in jumps
+of up to 17 seconds, most likely because macOS throttles timers of an app
+whose windows are all hidden, so the tick rate could not be judged.
+
+| Steps | Scenario | Build | Outcome |
+| --- | --- | --- | --- |
+| 1, 2, 4 | Footer in whole hours, then name and minutes, then "+1" | 6d699e7 | PASS |
+| 3 | Attention color under 30 minutes, minutes and seconds under 10 | 46d4b76 | PASS for color and format. Tick once a second NOT RUN: throttled in background mode |
+| 5 | Long name shortened in its middle at the minimum width, never cut | 6d699e7 | PASS |
+| 6 | "Sign in to company-sso", then "Sign in · 2" | 6d699e7 | PASS |
+| 7 | A sign-in that ended two days ago is not asked for in the footer | 46d4b76 | PASS with defect 4 |
+| 8 | Never signed in: "AWS · Sign in" without the attention color | 6d699e7 | PASS |
+| 9, 10 | Popover heading, rows, buttons, "Not signed in" group last | both | PASS |
+| 11 | Row order: signed out, signing in, last hour, then by time left | 6d699e7 | PASS |
+| 12 | Last ten minutes: row counts seconds and stands out, buttons usable | 46d4b76 | PASS for format, color and buttons. Tick rate NOT RUN, as step 3 |
+| 13 | Sign In from a row, Cancel, other rows disabled, Accounts stays shut | 6d699e7 | PASS |
+| 14 | "AWS Sign-Ins…" in the app menu opens the popover. The item carries Control Command A | 46d4b76 | PASS by menu press. Pressing the keys NOT RUN: no synthetic keystrokes |
+| 15 | Return, Tab, arrows and Escape in the popover | | NOT RUN: no synthetic keystrokes |
+| 16 | Manage AWS Profiles… closes the popover and opens Accounts, AWS | both | PASS |
+| 17 to 19 | Sign In to All (2) from the popover, waiting row, cancel | 6d699e7 | PASS |
+| 20 | Sign In to All from the panel: count line, progress line, one Cancel | 6d699e7 | PASS |
+| 21 | One sign-in signed out: no Sign In to All | 6d699e7 | PASS |
+| 22 | Sign In to All AWS Sign-Ins in the app menu, enabled and disabled states | both | PASS with defect 1 |
+| 23 | Reminder checkbox checked on a fresh QA app | 6d699e7 | PASS |
+| 24, 26, 27, 31 | Permission prompt, notification buttons, declined permission | | NOT RUN: no system permission may be granted or asked for, and the notification area belongs to the person at the Mac |
+| 25, 28, 29, 30 | Reminders through the fixture log: scheduled 15 minutes before the end, rescheduled when the length changes, sent at once when the app starts with about 10 minutes left, all cancelled when the checkbox is off, back when it is on | both | PASS in the log, with defect 5. Whether a real macOS notification appeared could not be observed |
+| 32 | Sign-in rows: name, kind line, state line, one button | both | PASS |
+| 33 | Signed out in orange with Sign In, footer asks | both | PASS with a note: after the fixture token was removed the line read "Signed out" with no end time. After an estimated end passed it read "Session may have ended · expected about 9:24 AM", which is clear |
+| 34 to 36 | Sign In, single Cancel, complete, profiles become Ready | 6d699e7 | PASS |
+| 37 | Reauthenticate without a confirmation, no message under the list | 46d4b76 | PASS. On 6d699e7 a status line flashed for under a second. It did not on 46d4b76 |
+| 38 | Failed sign-in shows "AWS sign-in did not finish. Try Sign In again." Healthy plus signed out shows nothing | 46d4b76 | PASS |
+| 39 | Reauthenticate from the popover without opening Accounts | both | PASS |
+| 40 | No step shared a profile by itself | both | PASS |
+| 41 | Profile count, expand, one line per healthy profile | both | PASS |
+| 42 | Expanded state kept across closing and reopening Accounts | 46d4b76 | PASS. Across quitting NOT RUN: a QA app keeps its preferences per process, so they are gone at the next start by design |
+| 43 | "1 profile needs attention" when collapsed, "Access denied · AWS refused this account or role" when expanded, no Sign In for it | 46d4b76 | PASS. The check took over a minute to notice |
+| 44 | Same header style for the console sign-in, two lines for a profile with a problem, twin names in separate rows and counted | both | PASS |
+| 45 to 48 | Session Length menu, 1 hour, Custom with both limits, Automatic | 6d699e7 | PASS with defect 7. "Session length saved." was not shown, which matches the quieter status line and not the wording of step 46 |
+| 49 | Automatic for the console sign-in names 12 hours | | NOT RUN: not looked at |
+| 50 | Signed in with no recorded time: "Signed in", no countdown in footer or popover | 46d4b76 | PASS with a note: the sentence "End time appears after your next sign-in" was not visible in the row |
+| 51 to 53 | Add an SSO sign-in end to end. Continue was accepted at the first press | 6d699e7 | PASS. Incomplete list and Load Again NOT RUN: no fixture for a partial list |
+| 54 | Saved, but signing in could not start, then Continue with no second sign-in | 6d699e7 | PASS |
+| 55, 56 | Two roles, two aligned columns, a long name wraps and stays whole with and without focus, Add 2 Profiles, Ready without a click | 6d699e7 | PASS |
+| 57 | Add Profiles… marks roles already added with "Added as" and the name | both | PASS |
+| 58 | Not Now keeps the sign-in with no profiles | 6d699e7 | PASS |
+| 59 to 61 | Console sign-in: cancel adds nothing, completing adds the row | 6d699e7 | PASS with defect 8 |
+| 62 | Rename keeps the profiles | 6d699e7 | PASS |
+| 63 | Region edit: sign-in reads signed out, and after signing in the countdown is shown | 6d699e7 | PASS. The sharing warning in this sheet NOT RUN on 46d4b76: a combo box does not accept text through Accessibility without focus |
+| 64 | Role change of a shared profile warns before saving | 6d699e7 | PASS. Region change of a profile NOT RUN, same reason |
+| 65, 66 | Second name for an account and role: the sheet names the other profile, both rows stay, Edit opens for the row's own name | 6d699e7 | PASS |
+| 67 | Console profile: only name and Region | 6d699e7 | PASS |
+| 68 | Delete Profile… names the profile, says where the backup goes, offers Show Backups in Finder | both | PASS. Pressing Show Backups in Finder NOT RUN: it would bring Finder forward on a Mac in use. The backups folder gained one file per change |
+| 69 | Delete on a twin row removes only that name | 6d699e7 | PASS |
+| 70 | Delete while another change runs | 46d4b76 | NOT RUN as written. Deleting during a browser sign-in is refused with "Complete or cancel the AWS sign-in in your browser before changing profiles." |
+| 71 | Remove Sign-In… lists the profiles, mentions the backup, correct wording for 0, 1 and 2 profiles, cancel changes nothing, confirm removes all, comments intact | 6d699e7 | PASS |
+| 72, 73 | Share from the menu, marker on the first line, Stop Sharing… | both | PASS with defect 2 |
+| 74 | No share button on rows, no retired menu items | both | PASS |
+| 75 | "Choose which Macs receive the profiles you share." once, below the sign-ins, and Choose Macs opens Sharing | 6d699e7 | PASS |
+| 76 | Sharing… and the Profiles back button | 6d699e7 | PASS |
+| 77 to 81 | Remote Mac | | NOT RUN: one Mac |
+| 82 | Read-only folder: Add… disabled, the reason in orange beside it, edit and delete items disabled | 46d4b76 | PASS. Tooltips of the disabled menu items could not be read through Accessibility |
+| 83 | Sign In, Reauthenticate, Session Length and sharing still work | 46d4b76 | PASS |
+| 84 | Configuration behind a symbolic link: Add… enabled, link kept, new profile in the target | 46d4b76 | PASS |
+| 85 | Link to a missing file: Add… disabled with the reason, then recovery | 46d4b76 | PASS |
+| 86 | Cleanup | | PASS: no QA process left, the installed app and its helpers untouched, the three AWS preference keys of the installed app unchanged |
+| | Claude page: Refresh Usage, Add Claude Account… and Sharing… on one line at 960 by 632 and at the minimum size | 46d4b76 | PASS. A list of three accounts NOT RUN: the fixture has no Claude accounts |
+| | Caption "Times marked “about” are measured from your last sign-in." pinned and whole at both sizes | 46d4b76 | PASS |
+
+Fixed since the earlier pass: Continue after adding an SSO sign-in, the
+countdown after a Region edit, twin profile names, the footer count of further
+sign-ins, the read-only reason, the single Cancel, the singular and plural
+wording, the alignment and wrapping in Add Profiles, the backup wording.
+
+Defects and open points:
+
+1. Sign In to All started from the popover or the app menu shows no progress
+   line in Accounts. With Accounts open, choose TerminalDB, Sign In to All AWS
+   Sign-Ins with two sign-ins signed out. The first reads "Signing in…", the
+   second reads "Signed out" with a disabled Sign In and nothing says it is
+   waiting. Started from the panel's own button, the line "Signing in to
+   company-sso (1 of 2). Cancel on that sign-in stops the rest." appears.
+   Seen on both builds.
+2. Sharing a profile a second time fails its check. Share with Approved Macs,
+   Stop Sharing…, wait for Ready, Share with Approved Macs again: the row
+   reads "Couldn’t check access · TerminalDB will try again", the footer reads
+   "AWS · Needs attention", and it stays so across a restart. Five of five
+   tries on both builds, on three profiles. The first share of a profile always
+   reached Ready. A fixture cause is not ruled out, since the fake CLI returns
+   the same credentials every time.
+3. A sign-in after "Session may have ended" does not restart the clock. With
+   an estimated end just passed and the fixture session still valid, Sign In
+   from the popover completed, and the row then read "Signed in · 15 min
+   left". The length had been changed to "8 hours 15 min (measured)" against
+   the old start time. A second Reauthenticate gave the full 8 h 15 min.
+   Build 46d4b76.
+4. The count of sign-ins that need you differs by place. With one sign-in
+   that ended two days ago and one signed out now, Accounts said "2 sign-ins
+   need you to sign in." with Sign In to All, while the footer counted one, the
+   popover offered no Sign In to All, and the menu command signed in to one.
+5. The reminder's button does not always match the app. For the console
+   sign-in the popover and Accounts say Reauthenticate, the reminder says "Sign
+   In". An SSO sign-in that had no profiles when it was scheduled kept "Sign
+   In" after profiles were added.
+6. On 6d699e7 the popover kept an empty band at its bottom after its rows
+   became fewer. Not seen on 46d4b76.
+7. The Automatic item reads "Automatic (8 hours (AWS default))" with nested
+   parentheses when it is checked, and "Automatic (AWS default 8 hours)" when a
+   custom length is set.
+8. Spelling differs: the status line says "AWS sign-in cancelled.", the setup
+   sheet says "Sign-in canceled."
+9. A QA app leaves one preferences file per run, named for its process, in
+   the real preferences folder of the person's account, not in its private
+   home.
+10. After the "Action unavailable" banner is dismissed, an empty band stays
+    above the terminal prompt until the window is resized.
