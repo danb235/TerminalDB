@@ -43,7 +43,7 @@
         </div>
         <figure class="product-shot hero-shot">
           <div class="shot-label"><span class="live-dot" aria-hidden="true"></span>REAL NATIVE APP <span>Fictional demo data</span></div>
-          <img class="app-screenshot" src="uploads/terminaldb-native-current.png?v=0.6.5" width="1920" height="1264" fetchpriority="high" decoding="async" alt="TerminalDB on macOS with the execution workstation visible in the toolbar and terminal tab.">
+          <img class="app-screenshot" src="uploads/terminaldb-native-current.png?v=NEXT" width="1920" height="1264" fetchpriority="high" decoding="async" alt="TerminalDB on macOS with a terminal on This Mac, the workstation menu in the toolbar, and the Claude account, AWS time left, and usage in the status bar.">
           <figcaption>Your shell and tools run on the Mac you choose.</figcaption>
         </figure>
       </div>
@@ -70,7 +70,7 @@
         <div class="workstation-details">
           <div class="detail-card"><span class="card-icon" aria-hidden="true">⌘</span><h3>One session. More than one view.</h3><p>Attach without changing another Mac's selected tab. Multiple viewers can watch; Take Control transfers typing and resizing to one person at a time.</p></div>
           <div class="detail-card"><span class="card-icon" aria-hidden="true">↻</span><h3>Built for the lid-close moment.</h3><p>Your session stays on its original Mac while your viewing laptop sleeps. Wake your laptop and reconnect over your LAN or VPN to continue.</p></div>
-          <div class="detail-card"><span class="card-icon" aria-hidden="true">⌂</span><h3>At home on your network.</h3><p>LAN connections stay local and work without internet. Away from home, connect your own VPN. Save an internal address when discovery does not cross the VPN.</p></div>
+          <div class="detail-card"><span class="card-icon" aria-hidden="true">⌂</span><h3>At home on your network.</h3><p>LAN connections stay local and work without internet. Away from home, connect your own VPN. Save a paired Mac's LAN address when discovery does not cross the VPN.</p></div>
         </div>
         <p class="boundary-note">The execution Mac must stay powered on, awake, and logged in. Sessions survive app exits and network interruptions, but end on reboot, logout, or session-host failure. Files stay on their workstation.</p>
       </div>
@@ -86,13 +86,13 @@
         <div class="account-grid">
           <figure class="product-shot">
             <div class="shot-label">CLAUDE ACCOUNTS <span>Fictional demo data</span></div>
-            <img class="app-screenshot" src="uploads/terminaldb-accounts-current.png?v=0.6.5" width="1920" height="1264" loading="lazy" decoding="async" alt="TerminalDB Claude Accounts showing three fictional ready subscriptions, the selected Personal account, aligned account controls, and separate Details actions.">
+            <img class="app-screenshot" src="uploads/terminaldb-accounts-current.png?v=NEXT" width="1920" height="1264" loading="lazy" decoding="async" alt="TerminalDB Accounts open beside the terminal, showing three fictional ready Claude subscriptions, the selected Personal account, and Use and Details buttons.">
             <figcaption>Choose an account. Get back to typing.</figcaption>
           </figure>
           <div class="feature-list">
-            <div><p class="eyebrow">SIGN IN ONCE TO SHARE</p><h3>Less signing in. More getting on.</h3><p>Enable Claude sync on both Macs, then choose Share Sign-In once per subscription. Claude Code opens its official reusable sign-in flow, and the token stays in each approved Mac's Keychain.</p></div>
+            <div><p class="eyebrow">SIGN IN ONCE TO SHARE</p><h3>Less signing in. More getting on.</h3><p>Enable Claude sharing on both Macs, then open Details and choose Share Sign-In once per subscription. Claude Code opens its official reusable sign-in flow, and the token stays in each approved Mac's Keychain.</p></div>
             <div><h3>Add an account while away.</h3><p>A new reusable sign-in works on that Mac immediately. When LAN or VPN returns, it reaches your approved Macs automatically. Received accounts work even while the originating Mac is offline. Approved Macs can pass shared accounts to their other explicitly approved sync Macs.</p></div>
-            <div><h3>Keep the right account in the right tab.</h3><p>Use the account picker in the status bar. Your choice applies to the next Claude launch in that tab; other tabs and already running Claude processes keep their account.</p></div>
+            <div><h3>Keep the right account in the right tab.</h3><p>Use the account picker in the status bar while the tab is idle. Your choice applies to the next Claude launch in that tab; other tabs and already running Claude processes keep their account.</p></div>
             <p class="small-note">Ordinary local sign-ins need a one-time Share Sign-In before they can sync. Claude.ai connectors need a normal local sign-in.</p>
           </div>
         </div>
@@ -104,34 +104,34 @@
         <div class="section-heading">
           <p class="eyebrow">AWS ACCESS</p>
           <h2>Your profiles.<br>Fewer sign-ins.</h2>
-          <p>TerminalDB detects SSO and console-login profiles in <code>~/.aws/config</code>. Sign in when AWS asks, then keep working with Ready profiles while TerminalDB handles renewal. One browser sign-in renews the SSO session for all local profiles that use it.</p>
+          <p>TerminalDB detects SSO and console-login profiles in <code>~/.aws/config</code>, and you can add, edit, and delete them in the app. One browser sign-in covers every profile that uses the same SSO session. Each sign-in shows one button and the time left, and Ready profiles keep working while TerminalDB handles renewal.</p>
           <a class="text-link" href="https://github.com/danb235/TerminalDB/blob/main/docs/shared-aws-access.md">How AWS sharing works<span aria-hidden="true">↗</span></a>
-        </div>
-        <div class="aws-panel">
-          <div class="panel-heading"><span>AWS Access</span><span class="badge">This Mac</span></div>
-          <div class="profile-example" aria-label="Illustrative sign-in and profile examples">
-            <div><span class="profile-icon" aria-hidden="true">▤</span><p><strong>company-sso</strong><span>SSO · Signed out</span></p><span class="profile-state">Sign In</span></div>
-            <div class="profile-member"><p><strong>development</strong><span>Checked after sign-in</span></p></div>
-            <div class="profile-member"><p><strong>staging</strong><span>Checked after sign-in</span></p></div>
-            <div><span class="profile-icon" aria-hidden="true">▤</span><p><strong>production</strong><span>From an approved Mac</span></p><span class="profile-state profile-state-ready">Ready</span></div>
-          </div>
-          <p class="example-caption">Illustration. Your own sign-in and profile names appear in the app.</p>
           <ul class="check-list">
             <li>Use familiar names, or choose a local alias.</li>
             <li>Review name conflicts before changing a profile.</li>
             <li>Approve AWS sharing separately on both Macs.</li>
           </ul>
         </div>
-        <div class="aws-footnotes"><p><strong>Choose what to share.</strong> Only profiles you select share temporary AWS credentials, including through other explicitly approved AWS-sync Macs. AWS login and refresh material stays on the Mac where you sign in. On a receiving Mac, choose Use on This Mac once.</p><p><strong>Ready, with renewal handled.</strong> TerminalDB renews selected access in the background and sends updates to approved connected Macs. Received access stays usable while the source Mac is offline, until AWS expires it. Each sign-in shows one button, Sign In or Reauthenticate, and an estimated end time, with a live countdown in the terminal footer. Its profiles sit under it, each with one status line and a button only when there is something to do. TerminalDB checks access automatically; AWS controls the lifetime, and a check does not reset it.</p></div>
+        <figure class="product-shot">
+          <div class="shot-label">AWS IN THE STATUS BAR <span>Fictional demo data</span></div>
+          <img class="app-screenshot" src="uploads/terminaldb-aws-footer-current.png?v=NEXT" width="1000" height="680" loading="lazy" decoding="async" alt="The AWS item in the TerminalDB status bar showing the time left, with its sign-ins open above it: one signed in with a Reauthenticate button, one that needs Sign In, a reminder checkbox, and Manage AWS Profiles.">
+          <figcaption>The time left stays in view. Renew from where you work.</figcaption>
+        </figure>
+        <figure class="product-shot aws-shot">
+          <div class="shot-label">AWS ACCESS <span>Fictional demo data</span></div>
+          <img class="app-screenshot" src="uploads/terminaldb-aws-current.png?v=NEXT" width="1920" height="1264" loading="lazy" decoding="async" alt="TerminalDB Accounts on the AWS page beside the terminal. A signed-in SSO sign-in shows the time left, a Reauthenticate button, and three Ready profiles under it. A second sign-in is signed out and shows Sign In.">
+          <figcaption>One button per sign-in. Profiles sit under the sign-in they use.</figcaption>
+        </figure>
+        <div class="aws-footnotes"><p><strong>Manage profiles in the app.</strong> Add an IAM Identity Center sign-in and pick accounts and roles from a list loaded from AWS, or add a console sign-in. Edit or delete sign-ins and profiles later. TerminalDB writes <code>~/.aws/config</code> atomically, keeps a private backup, and preserves your comments.</p><p><strong>One button to renew.</strong> Each sign-in shows Sign In or Reauthenticate, with no extra confirmation. The status bar shows the time left; click it to renew one sign-in or choose Sign In to All. TerminalDB can remind you about 15 minutes before a sign-in ends. End times are estimates, because AWS controls the lifetime; set Session Length if yours differs.</p><p><strong>Choose what to share.</strong> Share a profile from its actions menu; signing in never starts sharing. Only profiles you select share temporary AWS credentials, including through other explicitly approved AWS-sync Macs. AWS login and refresh material stays on the Mac where you sign in. On a receiving Mac, choose Use on This Mac once.</p><p><strong>Ready, with renewal handled.</strong> TerminalDB checks access automatically, renews selected access in the background, and sends updates to approved connected Macs. Received access stays usable while the source Mac is offline, until AWS expires it. A check does not reset the lifetime.</p></div>
       </div>
     </section>
 
     <section id="usage" class="section section-border section-tinted">
       <div class="container usage-grid">
-        <div class="section-heading"><p class="eyebrow">ACCOUNTS &amp; USAGE</p><h2>Know what you're using.<br>See what's left.</h2><p>Your selected Claude account stays in the status bar. Open Usage &amp; Settings when you want allowance, burn, forecast, and reset details.</p></div>
+        <div class="section-heading"><p class="eyebrow">ACCOUNTS &amp; USAGE</p><h2>Know what you're using.<br>See what's left.</h2><p>Your selected Claude account stays in the status bar. Click Usage in the status bar, then Details on an account, when you want allowance, burn, pace, and reset details.</p></div>
         <div class="usage-points">
           <div><span class="usage-mark lime" aria-hidden="true">◔</span><div><h3>Useful numbers, honest status</h3><p>Usage shows freshness. Stale or unavailable data is clearly marked instead of presented as current quota.</p></div></div>
-          <div><span class="usage-mark cyan" aria-hidden="true">↗</span><div><h3>A subscription or your API key</h3><p>Use a Claude subscription for supported Claude Code requests, or configure an Anthropic API key separately. API billing and subscription allowances remain distinct.</p></div></div>
+          <div><span class="usage-mark cyan" aria-hidden="true">↗</span><div><h3>A subscription or your API key</h3><p>Use a Claude subscription for supported Claude Code requests, or add an Anthropic API key in AI Chat Settings. API billing and subscription allowances remain distinct.</p></div></div>
         </div>
       </div>
     </section>
@@ -142,7 +142,7 @@
         <div class="tools-grid">
           <div><span class="tool-symbol" aria-hidden="true">▤</span><h3>Command ledger &amp; history</h3><p>Find completed commands, inspect output, and return to useful work without losing the terminal in front of you.</p></div>
           <div><span class="tool-symbol" aria-hidden="true">✦</span><h3>Claude at hand</h3><p>Ask about selected output and project context. Review proposed commands and patches before applying them.</p></div>
-          <div><span class="tool-symbol" aria-hidden="true">⊞</span><h3>Tabs, splits &amp; workspaces</h3><p>Save layouts and workstation references. An unavailable session returns as a reconnectable placeholder.</p></div>
+          <div><span class="tool-symbol" aria-hidden="true">⊞</span><h3>Tabs, splits &amp; workspaces</h3><p>Save layouts and workstation references. A saved tab reconnects when its Mac is reachable; an ended session offers a new terminal.</p></div>
           <div><span class="tool-symbol" aria-hidden="true">⌥</span><h3>Project tools</h3><p>Inspect Git changes, browse project files, and run test actions where the project actually lives.</p></div>
           <div><span class="tool-symbol" aria-hidden="true">◴</span><h3>Monitors &amp; playbooks</h3><p>Follow running commands and turn repeatable steps into workflows you can preview and approve.</p></div>
           <div><span class="tool-symbol" aria-hidden="true">◈</span><h3>Your native preferences</h3><p>Keep appearance and keyboard preferences on the Mac you're using, while execution and project data stay with the host.</p></div>
@@ -167,8 +167,8 @@
         <div class="section-heading"><p class="eyebrow">GET STARTED</p><h2>At home on your Mac.</h2><p>Free, MIT licensed, and actively developed. For Apple Silicon Macs, M1 or later, running macOS 13 Ventura or later.</p><div class="actions"><a class="button button-primary" href="https://github.com/danb235/TerminalDB/releases/latest/download/TerminalDB-macOS.zip">Download for macOS<span aria-hidden="true">↓</span></a><a class="text-link" href="https://github.com/danb235/TerminalDB/releases/latest">Release notes<span aria-hidden="true">↗</span></a></div></div>
         <ol class="install-steps">
           <li><span>1</span><div><h3>Download and move to Applications.</h3><p>Unzip <code>TerminalDB-macOS.zip</code>, then move TerminalDB to your Applications folder.</p><p class="upgrade-note"><strong>Updating from 0.6.7 or earlier?</strong> Use this download for a one-time manual update. Finish active terminal work, quit TerminalDB, then replace your copy in Applications. Those versions cannot install this update in the app; in-app updates work from the new version.</p></div></li>
-          <li><span>2</span><div><h3>Allow the first launch.</h3><p>The current release is not notarized. Verify the GitHub download and published SHA-256 checksum. If macOS blocks it, use System Settings → Privacy &amp; Security → Open Anyway.</p></div></li>
-          <li><span>3</span><div><h3>Start local. Add your other Macs when ready.</h3><p>A terminal opens on This Mac. Install on another Mac and use Manage Macs → Add Mac to pair. Allow the requested background activity and Local Network access.</p></div></li>
+          <li><span>2</span><div><h3>Allow the first launch.</h3><p>The current release is not notarized. Verify the GitHub download and published SHA-256 checksum. Open TerminalDB once. When macOS blocks it, use System Settings → Privacy &amp; Security → Open Anyway.</p></div></li>
+          <li><span>3</span><div><h3>Start local. Add your other Macs when ready.</h3><p>A terminal opens on This Mac. Install on another Mac, then choose TerminalDB → Workstations → Add Mac on both to pair. Allow the requested background activity and Local Network access.</p></div></li>
         </ol>
       </div>
     </section>
@@ -179,10 +179,10 @@
         <div class="faq-list">
           <details><summary>Do I need an account to use TerminalDB?</summary><p>TerminalDB works without an account. Start a local terminal immediately and pair your other Macs when you choose. Claude and AWS features use your existing provider accounts and need internet for provider sign-in and requests.</p></details>
           <details><summary>What happens when I close my laptop?</summary><p>Its views disconnect. Work on another awake, logged-in Mac continues in that Mac's session host. Wake your laptop and restore LAN or VPN connectivity to reconnect. A sleeping execution Mac cannot keep commands running; reboot, logout, or session-host failure ends its sessions.</p></details>
-          <details><summary>Can I use this away from my LAN?</summary><p>Yes, through your own VPN with a route to the execution Mac's private network. Pair initially on the same LAN. If Bonjour discovery does not cross your VPN, save the paired Mac's internal IP address or internal DNS name in its Connection settings. TerminalDB does not set up your VPN, forward router ports, relay traffic, or synchronize files.</p></details>
+          <details><summary>Can I use this away from my LAN?</summary><p>Yes, through your own VPN with a route to the execution Mac's private network. Pair initially on the same LAN. If Bonjour discovery does not cross your VPN, choose Connection for the paired Mac in Workstations and save its LAN address: a private IP address or internal DNS name. TerminalDB does not set up your VPN, forward router ports, relay traffic, or synchronize files.</p></details>
           <details><summary>How do accounts sync when I return home?</summary><p>A reusable Claude sign-in works on the Mac where you add it and syncs to your approved Macs when LAN or VPN connectivity returns. Renewals and removals also sync on reconnect. Ordinary local Claude sign-ins need the one-time Share Sign-In flow before they can sync.</p></details>
           <details><summary>What if two Macs have different AWS profiles, or the same profile name?</summary><p>TerminalDB detects each Mac's supported profiles. Shared identity includes the provider, account, and role or principal; a matching name alone is not enough. On a receiving Mac, keep a familiar name or choose an alias. Review conflicts before a local profile changes. Unrelated profiles stay untouched.</p></details>
-          <details><summary>Can AWS access work while the source Mac is offline?</summary><p>Yes, until the temporary credentials expire. AWS requests still need a network connection to AWS. Fresh shared credentials need a reachable approved Mac with usable AWS access. TerminalDB handles renewal, synchronization and access checks automatically. If fresh shared access is unavailable, choose Sign In on This Mac in the profile's actions menu to sign in here. Receiving tools must support AWS's credential_process interface. A managed same-name profile uses TerminalDB's sign-in controls; a separate alias preserves your original AWS login command.</p></details>
+          <details><summary>Can AWS access work while the source Mac is offline?</summary><p>Yes, until the temporary credentials expire. AWS requests still need a network connection to AWS. Fresh shared credentials need a reachable approved Mac with usable AWS access. TerminalDB handles renewal, synchronization and access checks automatically. If fresh shared access is unavailable, choose Sign In on This Mac in the profile's actions menu. Receiving tools must support AWS's credential_process interface. A managed same-name profile uses TerminalDB's sign-in controls; a separate alias preserves your original AWS login command.</p></details>
           <details><summary>Does unpairing revoke every account credential?</summary><p>No. It blocks that Mac on this host and stops future transfers. It cannot erase an offline copy or revoke a token already held by another process. Revoke access with Claude or AWS when immediate invalidation is required. Pairing with one Mac does not authorize access to all of its peers.</p></details>
           <details><summary>How does Claude account sharing work?</summary><p>TerminalDB shares explicitly enabled reusable tokens, stored in each approved Mac's device-only Keychain. Ordinary rotating Claude login and refresh credentials stay local. Claude.ai connectors require a normal local sign-in. Restart Claude after renewing a shared sign-in. Provider-side expiry or revocation applies.</p></details>
         </div>
