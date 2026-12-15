@@ -54,16 +54,34 @@ Panel (`AWSAccessPanel.swift`, `AWSProfilePresentationTests.swift`):
   says which name it shares an identity with. The collapsed profile count
   matches the configuration.
 - The line under the list shows the service's message only when the service
-  flags it as needing attention, when a tracked sign-in attempt ended without
-  signing in (including a reauthentication that did not renew the session),
-  or when a sign-in needs attention. The wording of the message does not
-  decide. Progress and success leave the line empty.
+  flags it as needing attention, or when a tracked sign-in attempt ended
+  without signing in (including a reauthentication that did not renew the
+  session). Another sign-in being signed out is not a reason, and the wording
+  of the message does not decide. Progress and success leave the line empty.
 - The **Choose Macs** row comes after the sign-ins and **Other profiles**,
   once, and never between **Sign In to All** and the list.
 - **Sign In to All** appears above the list when two or more sign-ins need a
   sign-in, runs them one at a time, says where it is, moves on after a
   failure or a refused start, and stops when the running sign-in is
-  cancelled. A running sign-in has one visible cancel control, in its header.
+  canceled. A running sign-in has one visible cancel control, in its header.
+- There is one **Sign In to All** run for this Mac. A run started from the
+  footer popover or the app menu shows the same progress line on the page,
+  the page sends nothing the starter already sent, **Cancel** on the page
+  ends a run someone else started, and closing the page ends only a run the
+  page started. A sign-in waiting for its turn reads "Waiting to sign in…"
+  with no button, and the one just asked for reads "Starting sign-in…". The
+  order is the popover's. A sign-in never used on this Mac is left out.
+- **Edit…**, **Delete Profile…**, **Edit Sign-In…** and **Remove Sign-In…**
+  are disabled during a browser sign-in, with the tooltip "Available when
+  the sign-in in progress finishes or is canceled."
+- An empty list whose configuration cannot be used says so at the top
+  ("TerminalDB cannot use the AWS configuration on This Mac", then the
+  reason) in place of the invitation, and not a second time beside **Add…**.
+- Button widths come from their titles. With text drawn about 8 percent
+  wider, and far wider, no button title is cut in the Accounts pane of a 960
+  by 632 window or in the standalone window at 600 and 640 points.
+- The note about estimated times is pinned under the list and stays whole
+  when the list overflows, down to the smallest window.
 - When the configuration cannot be changed, the reason is written beside
   **Add…**, not only in a tooltip. A writable configuration shows no notice.
 - Rows have no Share button and no Details button. An unshared healthy
@@ -77,6 +95,8 @@ Panel (`AWSAccessPanel.swift`, `AWSProfilePresentationTests.swift`):
 - A profile's menu shares with **Share with Approved Macs** and stops with
   **Stop Sharing…** after a confirmation. Signing in from a row, a header, or
   the flat fallback list never starts sharing.
+- The automatic item of **Session Length** reads "Automatic: 8 hours (AWS
+  default)".
 - **Session Length** lists **Automatic**, the presets, a custom length that
   matches no preset as its own checked item, and **Custom…**. The custom
   sheet is prefilled with the current length in its simplest unit, validates
@@ -117,7 +137,19 @@ Footer (`AWSFooterPresentationTests.swift`, `AWSFooterPopover.swift`,
   in its middle, then left out, and the text never truncates.
 - A sign-in that was never signed in, or that ended more than a day ago, does
   not displace a live countdown.
-- A problem that signing in cannot fix stays in the footer text.
+- One rule (`AWSSignInNeed.needsSignIn`) decides which sign-ins need a
+  sign-in: signed in on this Mac before and now signed out, unknown, or past
+  the expected end. A never-used sign-in is not counted, and one in progress
+  is not counted. One that ended more than a day ago counts but does not
+  raise the title by itself. Once the title asks, its number is the full
+  count, the same number **Sign In to All** and the Accounts page show.
+- The title's priority is: sign-in needed, a sign-in in its last ten minutes,
+  a profile problem, a sign-in in its last hour, then the quiet time left. A
+  profile problem keeps the time of a sign-in in its last hour when it fits
+  (`AWS · Access denied · 42m`).
+- With a profile problem the popover shows **Profiles that need attention**
+  below its rows: up to four lines of profile name and detail, then "and N
+  more". Without a named profile it repeats what the footer says.
 - The countdown stays in place while status is briefly marked stale.
 - With sign-ins, a click opens a popover above the item with one row per
   sign-in (name, state line, and **Sign In**, **Reauthenticate** or
@@ -142,7 +174,7 @@ Footer (`AWSFooterPresentationTests.swift`, `AWSFooterPopover.swift`,
   sign-in. It starts them one at a time with each sign-in's own start
   payload, in the order shown, shows "Waiting to sign in…" on the rest,
   moves on when the previous one is over, and stops when the running sign-in
-  is cancelled.
+  is canceled.
 - A tab on another Mac shows the states with no sign-in buttons, no **Sign In
   to All** and no reminder setting.
 - Requests carry the sign-in's own start payload, so they cannot start
@@ -151,8 +183,10 @@ Footer (`AWSFooterPresentationTests.swift`, `AWSFooterPopover.swift`,
 Reminders (`AWSSignInReminders.swift`):
 
 - One reminder is planned 15 minutes before a signed-in sign-in's expected
-  end, worded with "about" for an estimate, with **Reauthenticate** or
-  **Sign In** as its button.
+  end, worded with "about" for an estimate. Its button reads as the popover
+  row does at that moment, which is **Reauthenticate**, for SSO and console
+  sign-ins. A pending reminder is replaced when its title or button would
+  read differently.
 - Nothing is rescheduled when nothing changes. A changed expected end moves
   the reminder. A delivered reminder is not repeated for the same session
   end, including when the estimate is refined by a few minutes.
@@ -170,7 +204,7 @@ Sheets (`AWSProfileEditorTests.swift`):
 - No sheet opens without permission to change or without a writable
   configuration.
 - Adding an SSO sign-in saves it, waits for the browser, and moves on to the
-  account and role list. A failed, cancelled, timed-out, or refused sign-in
+  account and role list. A failed, canceled, timed-out, or refused sign-in
   returns to the form with everything typed. A sign-in that fails at once
   reports the reason within seconds. A cancel that the service refuses offers
   **Try to Cancel Again** and **Stop Waiting**. A sign-in that is already signed
@@ -331,6 +365,8 @@ Reminder notification:
 25. Set the sign-in to end in a little over 15 minutes. Confirm a
     notification appears about 15 minutes before the end, such as
     "company-sso ends in about 15 minutes", with a **Reauthenticate** button.
+    Repeat for the console sign-in `my-account` and confirm its button also
+    reads **Reauthenticate**.
     Confirm it appears while TerminalDB is in front too.
 26. Click **Reauthenticate** in the notification. Confirm the browser opens
     for that sign-in only.
@@ -403,9 +439,9 @@ Collapse and expand:
 Session length:
 
 45. Open the actions menu of `company-sso` and open **Session Length**.
-    Confirm **Automatic** is checked and names the 8 hour AWS default.
+    Confirm the checked item reads "Automatic: 8 hours (AWS default)".
 46. Choose **1 hour**. Confirm the header's end time and the footer countdown
-    update, and the status line reads "Session length saved."
+    update, and no message appears under the list.
 47. Choose **Custom…**. Confirm the sheet is prefilled with the current
     length. Enter 10 minutes and confirm **Save** is disabled with "Enter at
     least 15 minutes." Enter 91 days and confirm "Enter at most 90 days."
@@ -491,9 +527,11 @@ Delete:
     **Delete Profile…**. Confirm the sheet names that row's profile and does
     not ask which one to delete. Confirm, and check that only that name is
     gone.
-70. Confirm a deletion while another AWS change or a status update is still
-    running. Confirm no "Try Again" alert appears and the profile is removed
-    when the other change is done.
+70. Start a browser sign-in and leave it open. Open a profile's actions menu
+    and a sign-in's actions menu. Confirm **Edit…**, **Delete Profile…**,
+    **Edit Sign-In…** and **Remove Sign-In…** are disabled, with the tooltip
+    "Available when the sign-in in progress finishes or is canceled." Cancel
+    the sign-in and confirm the items are enabled again.
 71. Choose **Remove Sign-In…** for an SSO sign-in with profiles. Confirm the
     sheet lists the profiles that will be removed, mentions the backup, and
     offers **Show Backups in Finder**. Cancel once and confirm
@@ -508,7 +546,9 @@ Sharing from the menu:
     Macs**. Confirm the row reads **Ready** with a small **Shared from This
     Mac** marker at the right of its first line.
 73. Open the same menu and choose **Stop Sharing…**. Confirm the confirmation
-    sheet, then confirm the row returns to **Ready**.
+    says it removes the profile names TerminalDB added and restores their
+    original settings when safe, in plain words. Then confirm the row returns
+    to **Ready**.
 74. Confirm no profile row has a share button, and that no menu contains
     **Check Access**, **Copy Profile Name**, or **Sign In Without Ending
     Session**.
@@ -562,6 +602,49 @@ Cleanup:
 
 86. Confirm the current app, paired-device trust, real AWS configuration,
     and approved sharing remain intact. Remove temporary QA apps and helpers.
+
+Added after the recorded pass (steps 87 to 95 have no recorded outcome yet):
+
+87. With one sign-in that ended two days ago and one signed out now, confirm
+    the same count everywhere: the footer reads `AWS · Sign in · 2`, the
+    popover offers **Sign In to All (2)**, **Accounts → AWS** reads "2
+    sign-ins need you to sign in.", and the app menu command signs in to
+    both.
+88. With only the sign-in that ended two days ago needing a sign-in, and
+    another signed in, confirm the footer shows the other's time left and
+    does not ask. Confirm the popover still lists the old one first with
+    **Sign In**.
+89. Add a sign-in that was never signed in on this Mac. Confirm it is not
+    counted in the footer, the popover count or the Accounts line, and that
+    a **Sign In to All** run does not start it.
+90. Give one profile denied access while its sign-in has more than an hour
+    left. Confirm the footer reads `AWS · Access denied`. Put the sign-in in
+    its last hour and confirm `AWS · Access denied · 42m` with the right
+    time. Let it pass under ten minutes and confirm the footer shows the
+    sign-in's countdown instead. Sign another sign-in out and confirm the
+    footer asks for that sign-in.
+91. With the denied profile, open the popover. Confirm a block below the
+    rows headed **Profiles that need attention** that names the profile and
+    what is wrong. With more than four such profiles, confirm four lines and
+    "and N more".
+92. Open **Accounts → AWS** with two sign-ins signed out. Start **Sign In to
+    All** from the footer popover, and again from the app menu. Confirm the
+    page shows the progress line each time, the waiting sign-in's header
+    reads "Waiting to sign in…" with no button, and the header of the one
+    whose turn has come reads "Starting sign-in…" until it reads "Signing
+    in…". Click **Cancel** on the page and confirm the run stops.
+93. Let a sign-in's estimated end pass while its fixture session is still
+    valid, so it reads "Session may have ended". Sign in. Confirm the header
+    then shows a full session length from now, and that **Session Length**
+    still shows the length it had before.
+94. Use a fixture AWS configuration that TerminalDB cannot use and that lists
+    no profiles. Confirm the page is headed "TerminalDB cannot use the AWS
+    configuration on This Mac", gives the reason, and ends "Profiles appear
+    here, and Add becomes available, once that is resolved." Confirm the
+    reason is not repeated beside **Add…**.
+95. Cancel a browser sign-in from the page and from an **Add…** sheet.
+    Confirm every message spells "canceled" with one l. Confirm no button
+    title on the page is cut off at the smallest window size.
 
 ## Outcomes
 
