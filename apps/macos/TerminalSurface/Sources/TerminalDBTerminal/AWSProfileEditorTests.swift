@@ -215,7 +215,9 @@ public final class TDBAWSProfileEditorTests: NSObject {
                     if let text = control as? NSTextField, !text.stringValue.isEmpty, let cell = text.cell, !text.isEditable || text is AWSEditorNameField {
                         let truncates = [.byTruncatingTail, .byTruncatingMiddle, .byTruncatingHead].contains(cell.lineBreakMode)
                         let needed = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: text.bounds.width, height: 10_000))
-                        let cut = needed.width > text.bounds.width + 1.5
+                        // Wrapped text is whole when its height fits: the width a wrapping
+                        // cell reports can pass its bounds by its bezel on older systems.
+                        let cut = !cell.wraps && needed.width > text.bounds.width + 1.5
                         var numbers: String = " [" + (text.identifier?.rawValue ?? "") + " “" + String(text.stringValue.prefix(28)) + "”"
                         numbers += " needs " + String(Double(needed.width)) + " x " + String(Double(needed.height))
                         numbers += ", has " + String(Double(text.bounds.width)) + " x " + String(Double(text.bounds.height))
