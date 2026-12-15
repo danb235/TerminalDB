@@ -311,6 +311,7 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
 @property(nonatomic, strong) NSStackView *usageColumn;
 @property(nonatomic, strong) NSStackView *usageRows;
 @property(nonatomic, strong) NSStackView *usageFooter;
+@property(nonatomic, strong, readwrite, nullable) NSView *embeddedAccountsFooter;
 @property(nonatomic, strong) NSStackView *usageFooterLeading;
 @property(nonatomic, strong) NSStackView *usageFooterTrailing;
 @property(nonatomic, strong) NSTextField *usageHeading;
@@ -1086,8 +1087,10 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
     self.usageFooterLeading = ClaudeStack(@[self.usageRefreshButton, add], NO, 12);
     self.usageFooterTrailing = ClaudeStack(@[sync, self.usageDoneButton], NO, 12);
     self.usageFooter = ClaudeStack(@[self.usageFooterLeading, self.usageFooterTrailing], NO, 24);
+    // The action row joins the column in placeUsageFooter. In the Accounts
+    // pane it is pinned under the list instead of scrolling with it.
     self.usageColumn = ClaudeStack(@[self.usageHeading, self.usageScope, self.usageCount,
-        self.usageProgress, self.usageWarning, self.usageEmpty, self.usageRows, self.usageFooter], YES, 12);
+        self.usageProgress, self.usageWarning, self.usageEmpty, self.usageRows], YES, 12);
     self.usageColumn.identifier = @"TerminalDBUsageColumn";
     self.usageColumn.translatesAutoresizingMaskIntoConstraints = NO;
     [self.usageWindowDocumentView addSubview:self.usageColumn];
@@ -1099,6 +1102,37 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
         self.usageColumnTop,
     ]];
     for (NSView *view in self.usageColumn.arrangedSubviews) [view.widthAnchor constraintEqualToAnchor:self.usageColumn.widthAnchor].active = YES;
+}
+
+// Standalone, the action row is the last line of the scrolling column. In the
+// Accounts pane it sits in a holder that the pane keeps fully visible at the
+// bottom, so a long account list scrolls above it and never pushes it out.
+- (void)placeUsageFooter {
+    if (self.embeddedAccountsFooter == nil) {
+        NSView *holder = [[NSView alloc] initWithFrame:NSZeroRect];
+        holder.identifier = @"TerminalDBUsagePinnedFooter";
+        holder.wantsLayer = YES;
+        self.embeddedAccountsFooter = holder;
+    }
+    NSView *holder = self.embeddedAccountsFooter;
+    holder.layer.backgroundColor = self.theme.terminalBackground.CGColor;
+    NSView *wanted = self.embeddedAccountsView ? holder : self.usageColumn;
+    if (self.usageFooter.superview == wanted) return;
+    if ([self.usageColumn.arrangedSubviews containsObject:self.usageFooter]) [self.usageColumn removeArrangedSubview:self.usageFooter];
+    [self.usageFooter removeFromSuperview];
+    self.usageFooter.translatesAutoresizingMaskIntoConstraints = NO;
+    if (self.embeddedAccountsView) {
+        [holder addSubview:self.usageFooter];
+        [NSLayoutConstraint activateConstraints:@[
+            [self.usageFooter.leadingAnchor constraintEqualToAnchor:holder.leadingAnchor constant:16],
+            [self.usageFooter.trailingAnchor constraintEqualToAnchor:holder.trailingAnchor constant:-16],
+            [self.usageFooter.topAnchor constraintEqualToAnchor:holder.topAnchor constant:12],
+            [self.usageFooter.bottomAnchor constraintEqualToAnchor:holder.bottomAnchor constant:-12],
+        ]];
+    } else {
+        [self.usageColumn addArrangedSubview:self.usageFooter];
+        [self.usageFooter.widthAnchor constraintEqualToAnchor:self.usageColumn.widthAnchor].active = YES;
+    }
 }
 
 - (NSString *)freshnessForUsageEntry:(NSDictionary *)entry {
@@ -1145,6 +1179,7 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
     ClaudeUsageDocumentView *document = self.usageWindowDocumentView;
     if (!document) return;
     [self prepareUsageColumn];
+    [self placeUsageFooter];
     CGFloat viewportWidth = MAX(320, NSWidth(document.bounds));
     CGFloat columnWidth = self.embeddedAccountsView
         ? MAX(0, viewportWidth - 32)
@@ -1246,6 +1281,8 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
     [document layoutSubtreeIfNeeded];
     CGFloat height = ceil(self.usageColumn.fittingSize.height) + (self.embeddedAccountsView ? 24 : 48);
     if (fabs(NSHeight(document.frame) - height) > 1) [document setFrameSize:NSMakeSize(viewportWidth, height)];
+    // The pinned row can change height when it wraps or a title changes.
+    if (self.embeddedAccountsView) self.embeddedAccountsFooter.superview.needsLayout = YES;
 }
 
 - (void)selectProfileFromUsageCard:(NSButton *)sender {

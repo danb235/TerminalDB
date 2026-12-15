@@ -36,6 +36,23 @@ static int TerminalDBExitStatus = 0;
 static NSString *const TerminalDBCommandBarHiddenDefaultsKey =
     @"TerminalDBCommandBarHidden";
 
+// The side pane next to the terminal: its width for a window content width,
+// and the space its content gets for a window content size. The Accounts
+// pages must keep their pinned action rows inside that space down to the
+// smallest window, so the layout and its checks share these numbers.
+static const CGFloat TerminalDBMinimumContentWidth = 640.0;
+static const CGFloat TerminalDBMinimumContentHeight = 420.0;
+static const CGFloat TerminalDBAccountsMinimumHeight = 300.0;
+
+static CGFloat TerminalDBUtilityPaneWidth(CGFloat contentWidth) {
+    return MIN(MIN(660.0, MAX(520.0, floor(contentWidth * 0.43))), contentWidth);
+}
+
+static NSSize TerminalDBUtilityPaneViewport(NSSize content, BOOL tabBarVisible) {
+    CGFloat workspaceHeight = MAX(1, content.height - 28.0 - (tabBarVisible ? 8.0 : 0.0));
+    return NSMakeSize(MAX(1, TerminalDBUtilityPaneWidth(content.width) - 1), MAX(1, workspaceHeight - 44));
+}
+
 static CGFloat TerminalDBCommandBarHeight(BOOL focusMode, BOOL commandBarHidden, CGFloat contentHeight, BOOL recovery) {
     return recovery ? contentHeight : (focusMode || commandBarHidden) ? 0.0 : contentHeight;
 }
@@ -44,10 +61,13 @@ static CGFloat TerminalDBCommandBarHeight(BOOL focusMode, BOOL commandBarHidden,
 @property(nonatomic, strong) NSSegmentedControl *providerPicker;
 @property(nonatomic, strong) NSScrollView *body;
 @property(nonatomic, strong) NSView *providerView;
+@property(nonatomic, strong, nullable) NSView *footerView;
+@property(nonatomic, strong) NSView *footerEdge;
 @property(nonatomic) BOOL documentSized;
 @property(nonatomic) BOOL arranging;
 @property(nonatomic, copy) void (^providerChanged)(NSInteger);
 - (void)showProviderView:(NSView *)view documentSized:(BOOL)documentSized;
+- (void)showProviderView:(NSView *)view documentSized:(BOOL)documentSized footer:(nullable NSView *)footer;
 @end
 
 @implementation TerminalAccountsSurface
@@ -66,6 +86,11 @@ static CGFloat TerminalDBCommandBarHeight(BOOL focusMode, BOOL commandBarHidden,
     _body.drawsBackground = NO;
     _body.autohidesScrollers = YES;
     [self addSubview:_body];
+    _footerEdge = [[NSView alloc] initWithFrame:NSZeroRect];
+    _footerEdge.identifier = @"accounts-footer-edge";
+    _footerEdge.wantsLayer = YES;
+    _footerEdge.hidden = YES;
+    [self addSubview:_footerEdge];
     return self;
 }
 - (void)changeProvider:(id)sender {
@@ -73,6 +98,20 @@ static CGFloat TerminalDBCommandBarHeight(BOOL focusMode, BOOL commandBarHidden,
     if (self.providerChanged) self.providerChanged(self.providerPicker.selectedSegment);
 }
 - (void)showProviderView:(NSView *)view documentSized:(BOOL)documentSized {
+    [self showProviderView:view documentSized:documentSized footer:nil];
+}
+// A page that scrolls as a document can hand over its action row. The row is
+// pinned under the scrolling body and stays fully visible at any pane height.
+- (void)showProviderView:(NSView *)view documentSized:(BOOL)documentSized footer:(NSView *)footer {
+    if (self.footerView != footer) {
+        if (self.footerView.superview == self) [self.footerView removeFromSuperview];
+        self.footerView = footer;
+        if (footer) {
+            footer.translatesAutoresizingMaskIntoConstraints = YES;
+            footer.autoresizingMask = NSViewNotSizable;
+            [self addSubview:footer positioned:NSWindowAbove relativeTo:self.body];
+        }
+    }
     if (self.providerView != view) {
         [NSNotificationCenter.defaultCenter removeObserver:self name:NSViewFrameDidChangeNotification object:self.providerView];
         self.providerView = view;
@@ -99,13 +138,23 @@ static CGFloat TerminalDBCommandBarHeight(BOOL focusMode, BOOL commandBarHidden,
     self.arranging = YES;
     CGFloat width = MAX(1, NSWidth(self.bounds) - 32);
     self.providerPicker.frame = NSMakeRect(16, 12, width, 28);
-    self.body.frame = NSMakeRect(0, 52, NSWidth(self.bounds), MAX(1, NSHeight(self.bounds) - 52));
+    CGFloat footerHeight = self.footerView
+        ? MIN(ceil(self.footerView.fittingSize.height), MAX(0, NSHeight(self.bounds) - 52)) : 0;
+    self.body.frame = NSMakeRect(0, 52, NSWidth(self.bounds), MAX(1, NSHeight(self.bounds) - 52 - footerHeight));
+    self.footerView.frame = NSMakeRect(0, NSHeight(self.bounds) - footerHeight, NSWidth(self.bounds), footerHeight);
+    [self.footerView layoutSubtreeIfNeeded];
+    BOOL overflows = NO;
     if (self.providerView) {
         NSSize viewport = self.body.contentSize;
+        overflows = self.documentSized && NSHeight(self.providerView.frame) > viewport.height + 0.5;
         CGFloat height = self.documentSized ? MAX(NSHeight(self.providerView.frame), viewport.height) : viewport.height;
         self.providerView.frame = NSMakeRect(0, 0, MAX(1, viewport.width), MAX(1, height));
         [self.providerView layoutSubtreeIfNeeded];
     }
+    // A hairline marks the pinned row only while the list continues under it.
+    self.footerEdge.layer.backgroundColor = NSColor.separatorColor.CGColor;
+    self.footerEdge.frame = NSMakeRect(0, NSHeight(self.bounds) - footerHeight, NSWidth(self.bounds), 1);
+    self.footerEdge.hidden = !self.footerView || !overflows;
     self.arranging = NO;
 }
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
@@ -1904,7 +1953,8 @@ static BOOL TerminalDBReapShell(pid_t pid) {
         if (![NSProcessInfo.processInfo.arguments containsObject:@"--visual-qa"])
             [self.claudeStatusBar refreshUsageDashboard];
         self.claudeStatusBar.usagePanelDismissHandler = ^{ [weakPane hideUtilityPanel:nil]; };
-        [surface showProviderView:[self.claudeStatusBar prepareEmbeddedAccountsView] documentSized:YES];
+        NSView *claudePage = [self.claudeStatusBar prepareEmbeddedAccountsView];
+        [surface showProviderView:claudePage documentSized:YES footer:self.claudeStatusBar.embeddedAccountsFooter];
     } else {
         [self.claudeStatusBar didDismissUsagePanel];
         if (self.awsAccountsPanel && ![self.awsAccountsWorkstationName isEqual:name]) {
@@ -3863,7 +3913,7 @@ static BOOL TerminalDBReapShell(pid_t pid) {
     self.window.delegate = self;
     ((TerminalWindow *)self.window).tabActionTarget = self;
     self.window.releasedWhenClosed = NO;
-    self.window.contentMinSize = NSMakeSize(640, 420);
+    self.window.contentMinSize = NSMakeSize(TerminalDBMinimumContentWidth, TerminalDBMinimumContentHeight);
     self.window.tabbingMode = NSWindowTabbingModePreferred;
     self.window.tabbingIdentifier = @"com.terminaldb.app.terminals";
     self.window.appearance = [NSAppearance appearanceNamed:
@@ -4224,9 +4274,7 @@ static BOOL TerminalDBReapShell(pid_t pid) {
             paneWidth = bounds.size.width;
             utilityOverlaysTerminal = YES;
         } else {
-            paneWidth = MIN(660.0,
-                MAX(520.0, floor(bounds.size.width * 0.43)));
-            paneWidth = MIN(paneWidth, bounds.size.width);
+            paneWidth = TerminalDBUtilityPaneWidth(bounds.size.width);
             utilityOverlaysTerminal = bounds.size.width < 1100.0;
         }
     } else if (chatVisible) {
@@ -4375,7 +4423,9 @@ static BOOL TerminalDBReapShell(pid_t pid) {
     host.utilityPanelUsesFullWidth = fullWidth;
     // Tool panels adapt their internal scrolling regions to the viewport.
     // Do not retain their original standalone-window height when embedded.
-    host.utilityPanelMinimumContentHeight = view == host.accountsSurface ||
+    // The Accounts pages pin their action rows, so they must fit the pane of
+    // the smallest window instead of scrolling as a whole.
+    host.utilityPanelMinimumContentHeight = view == host.accountsSurface ? TerminalDBAccountsMinimumHeight :
         view == [host rootController].productWindowController.panelView ? 380 : MAX(1, view.frame.size.height);
     host.utilityPanelDismissHandler = dismissHandler;
     host.utilityPanelTitleLabel.stringValue = title.length > 0
@@ -7051,6 +7101,153 @@ static BOOL TerminalDBReapShell(pid_t pid) {
         }
     }
 
+    // The Claude page keeps its action row pinned and whole while the account
+    // list scrolls above it, at the size the marketing capture used and in the
+    // smallest window.
+    {
+        NSMutableArray<ClaudeProfile *> *pinnedProfiles = [NSMutableArray array];
+        NSMutableDictionary *pinnedEntries = [NSMutableDictionary dictionary];
+        NSArray *pinnedNames = @[@"Personal", @"Studio", @"Research"];
+        for (NSUInteger index = 0; index < pinnedNames.count; index++) {
+            ClaudeProfile *profile = [[ClaudeProfile alloc] init];
+            [profile setValue:[NSString stringWithFormat:@"pinned-%lu", (unsigned long)index] forKey:@"identifier"];
+            [profile setValue:pinnedNames[index] forKey:@"label"];
+            [profile setValue:[NSString stringWithFormat:@"account%lu@example.invalid", (unsigned long)index] forKey:@"email"];
+            [pinnedProfiles addObject:profile];
+            pinnedEntries[profile.identifier] = @{@"account_state": @"signed_in", @"forecasts": @[
+                @{@"detail_label": @"5-HOUR", @"label": @"5-hour", @"percent": @(28 - 6 * (NSInteger)index)},
+                @{@"detail_label": @"7-DAY", @"label": @"7-day", @"percent": @(46 - 8 * (NSInteger)index)}]};
+        }
+        ClaudeProfileManager *pinnedManager = [ClaudeProfileManager managerForPeerDisplay];
+        [pinnedManager setValue:pinnedProfiles forKey:@"profiles"];
+        ClaudeStatusBar *pinnedBar = [[ClaudeStatusBar alloc] initWithFrame:NSMakeRect(0, 0, 900, 28)
+            claudeExecutable:nil profileManager:pinnedManager selectedProfile:pinnedProfiles.firstObject theme:theme];
+        pinnedBar.peerMode = YES;
+        [pinnedBar applyPeerState:@{@"accountId": pinnedProfiles.firstObject.identifier,
+            @"usageState": @{@"entries": pinnedEntries, @"loggedIn": @YES, @"known": @YES, @"label": @"Usage  7d 46%"}}];
+        NSString *snapshots = NSProcessInfo.processInfo.environment[@"TERMINALDB_AWS_UI_SNAPSHOTS"];
+        NSWindow *pinnedWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 520, 560)
+            styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:YES];
+        pinnedWindow.releasedWhenClosed = NO;
+        pinnedWindow.appearance = [NSAppearance appearanceNamed:theme.dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+        pinnedWindow.backgroundColor = theme.terminalBackground;
+        TerminalAccountsSurface *surface = [[TerminalAccountsSurface alloc] initWithFrame:NSMakeRect(0, 0, 520, 560)];
+        surface.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        pinnedWindow.contentView = surface;
+        NSView *page = [pinnedBar prepareEmbeddedAccountsView];
+        NSView *footer = pinnedBar.embeddedAccountsFooter;
+        [surface showProviderView:page documentSized:YES footer:footer];
+        NSMutableArray<NSButton *> *pinnedButtons = [NSMutableArray array];
+        __block void (^collect)(NSView *) = nil;
+        void (^collectButtons)(NSView *) = ^(NSView *view) {
+            if ([view isKindOfClass:NSButton.class] && !view.hiddenOrHasHiddenAncestor) [pinnedButtons addObject:(NSButton *)view];
+            for (NSView *subview in view.subviews) collect(subview);
+        };
+        collect = collectButtons;
+        if (footer) collect(footer);
+        collect = nil;
+        NSArray *pinnedTitles = [pinnedButtons valueForKey:@"title"];
+        if (!footer || footer.superview != surface || [footer isDescendantOf:page] ||
+            ![pinnedTitles isEqual:@[@"Refresh Usage", @"Add Claude Account…", @"Sharing…"]]) {
+            fprintf(stderr, "FAIL the Claude page hands its action row to the pane, in order: %s\n",
+                    [pinnedTitles componentsJoinedByString:@", "].UTF8String);
+            failures++;
+        }
+        NSSize marketing = TerminalDBUtilityPaneViewport(NSMakeSize(960, 632), NO);
+        NSSize smallest = TerminalDBUtilityPaneViewport(
+            NSMakeSize(TerminalDBMinimumContentWidth, TerminalDBMinimumContentHeight), YES);
+        smallest.height = MAX(smallest.height, TerminalDBAccountsMinimumHeight);
+        if (TerminalDBUtilityPaneViewport(NSMakeSize(TerminalDBMinimumContentWidth, TerminalDBMinimumContentHeight), YES).height
+                < TerminalDBAccountsMinimumHeight) {
+            fprintf(stderr, "FAIL the Accounts pages fit the pane of the smallest window without scrolling as a whole\n");
+            failures++;
+        }
+        NSArray *cases = @[@[@"claude-accounts-960x632", [NSValue valueWithSize:marketing], @NO],
+                           @[@"claude-accounts-minimum", [NSValue valueWithSize:smallest], @NO],
+                           @[@"claude-accounts-minimum-details", [NSValue valueWithSize:smallest], @YES],
+                           @[@"claude-accounts-wide", [NSValue valueWithSize:NSMakeSize(659, smallest.height)], @YES]];
+        for (NSArray *item in cases) {
+            NSSize size = [item[1] sizeValue];
+            if ([item[2] boolValue]) for (ClaudeProfile *profile in pinnedProfiles) {
+                NSButton *details = nil;
+                for (NSView *row in [[pinnedBar valueForKey:@"usageRows"] arrangedSubviews]) {
+                    NSButton *candidate = [row valueForKey:@"details"];
+                    if ([candidate.identifier isEqual:profile.identifier] && [candidate.title isEqual:@"Details"]) details = candidate;
+                }
+                [details performClick:nil];
+            }
+            [pinnedWindow setContentSize:size];
+            for (int pass = 0; pass < 3; pass++) {
+                [surface layoutSubtreeIfNeeded];
+                [pinnedBar prepareEmbeddedAccountsView];
+                surface.needsLayout = YES;
+                [surface layoutSubtreeIfNeeded];
+            }
+            NSRect pane = surface.bounds;
+            NSRect body = surface.body.frame;
+            NSRect footerFrame = footer.frame;
+            BOOL whole = fabs(NSWidth(pane) - size.width) < 1 && fabs(NSHeight(pane) - size.height) < 1 &&
+                NSContainsRect(pane, footerFrame) && NSMaxY(body) <= NSMinY(footerFrame) + 0.5 &&
+                fabs(NSMaxY(footerFrame) - NSMaxY(pane)) < 0.5 && NSHeight(body) >= 60;
+            for (NSButton *button in pinnedButtons) {
+                NSRect frame = [button.superview convertRect:button.frame toView:surface];
+                whole &= NSContainsRect(pane, frame) && NSContainsRect(footerFrame, frame) &&
+                    !NSIntersectsRect(body, frame) && NSHeight(frame) >= 20 &&
+                    NSWidth(frame) >= button.fittingSize.width - 1;
+            }
+            BOOL scrolls = NSHeight(page.frame) <= surface.body.contentSize.height + 0.5 ||
+                (surface.body.hasVerticalScroller && surface.body.documentView == page && !surface.footerEdge.hidden);
+            BOOL listed = YES;
+            for (NSString *name in pinnedNames) {
+                BOOL found = NO;
+                for (NSView *row in [[pinnedBar valueForKey:@"usageRows"] arrangedSubviews]) {
+                    NSTextField *label = [row valueForKey:@"name"];
+                    if ([label.stringValue isEqual:name] && [row isDescendantOf:page]) found = YES;
+                }
+                listed &= found;
+            }
+            BOOL overflowExpected = [item[2] boolValue] || size.height < 400;
+            BOOL overflowSeen = NSHeight(page.frame) > surface.body.contentSize.height + 0.5;
+            if (!whole || !scrolls || !listed || (overflowExpected && !overflowSeen)) {
+                fprintf(stderr, "FAIL Claude page action row pinned at %.0f x %.0f (%s): whole=%d scrolls=%d listed=%d overflow=%d\n",
+                        size.width, size.height, [item[0] UTF8String], whole, scrolls, listed, overflowSeen);
+                failures++;
+            }
+            if (snapshots.length > 0) {
+                NSBitmapImageRep *image = [surface bitmapImageRepForCachingDisplayInRect:surface.bounds];
+                [surface cacheDisplayInRect:surface.bounds toBitmapImageRep:image];
+                NSBitmapImageRep *output = [surface bitmapImageRepForCachingDisplayInRect:surface.bounds];
+                NSGraphicsContext *context = [NSGraphicsContext graphicsContextWithBitmapImageRep:output];
+                [NSGraphicsContext saveGraphicsState];
+                NSGraphicsContext.currentContext = context;
+                [theme.terminalBackground setFill];
+                NSRectFill(surface.bounds);
+                [image drawInRect:surface.bounds fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+                         fraction:1 respectFlipped:YES hints:nil];
+                [NSGraphicsContext restoreGraphicsState];
+                [[output representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+                    writeToFile:[snapshots stringByAppendingPathComponent:[item[0] stringByAppendingString:@".png"]] atomically:YES];
+            }
+        }
+        // Another page takes the row away, and the standalone page keeps it
+        // as the last line of its own column.
+        NSView *other = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 500, 300)];
+        [surface showProviderView:other documentSized:NO];
+        [surface layoutSubtreeIfNeeded];
+        BOOL released = footer.superview == nil && surface.footerEdge.hidden &&
+            fabs(NSMaxY(surface.body.frame) - NSMaxY(surface.bounds)) < 0.5;
+        NSView *standalone = [pinnedBar prepareUsagePanel];
+        NSButton *refresh = [pinnedBar valueForKey:@"usageRefreshButton"];
+        BOOL inline_ = [refresh isDescendantOf:standalone] && ![refresh isDescendantOf:footer];
+        [pinnedBar prepareEmbeddedAccountsView];
+        BOOL repinned = [refresh isDescendantOf:footer] && ![refresh isDescendantOf:standalone];
+        if (!released || !inline_ || !repinned) {
+            fprintf(stderr, "FAIL Claude page action row placement: released=%d standalone=%d repinned=%d\n", released, inline_, repinned);
+            failures++;
+        }
+        [pinnedWindow close];
+    }
+
     AppDelegate *outerPane = newTerminal();
     AppDelegate *innerPane = newTerminal();
     outerPane.workspaceView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 900, 600)];
@@ -7094,7 +7291,7 @@ static BOOL TerminalDBReapShell(pid_t pid) {
         TerminalDBCommandBarHeight(NO, YES, 44, NO) != 0 ||
         TerminalDBCommandBarHeight(YES, NO, 44, NO) != 0 ||
         TerminalDBCommandBarHeight(YES, YES, 80, YES) != 80 ||
-        ![TerminalLedgerBar runInterfaceSelfTests] || ![TDBAWSAccessPanel runInterfaceSelfTests] || ![TDBSharedAccountPanel runInterfaceSelfTests] || ![TDBAWSProfileEditorTests runSelfTests]) {
+        ![TerminalLedgerBar runInterfaceSelfTests] || ![TDBAWSAccessPanel runInterfaceSelfTests] || ![TDBSharedAccountPanel runInterfaceSelfTests] || ![TDBSharedPreferences runSelfTests] || ![TDBAWSProfileEditorTests runSelfTests]) {
         fprintf(stderr, "FAIL collapsible command bar geometry\n");
         failures++;
     }
@@ -8152,6 +8349,9 @@ static AppDelegate *TerminalDBApplicationDelegate;
 
 int main(void) {
     @autoreleasepool {
+        // The Swift module keeps its preferences where the app does: the
+        // shared domain, or this run's own in QA and self-test modes.
+        [TDBSharedPreferences use:TerminalDBPreferences()];
         int sharedLaunch = [TDBSharedAccounts runLauncherIfRequested];
         if (sharedLaunch >= 0) return sharedLaunch;
         int awsLaunch = [TDBSharedAWS runLauncherIfRequested];

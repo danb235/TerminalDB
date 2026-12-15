@@ -569,11 +569,12 @@ typealias AWSSessionPresentation = AWSSignInPresentation
 
 // Which SSO sign-ins show their profiles. Collapsed is the default, so only
 // expanded ids are stored. Tests inject the in-memory store.
+// The default domain is the app's shared one, or a QA run's own.
 struct AWSSignInDisclosureStore {
     var isExpanded: (String) -> Bool
     var setExpanded: (String, Bool) -> Void
 
-    static func defaults(_ defaults: UserDefaults = .standard, key: String = "TDBAWSExpandedSignIns") -> Self {
+    static func defaults(_ defaults: UserDefaults = TDBSharedPreferences.defaults, key: String = "TDBAWSExpandedSignIns") -> Self {
         func stored() -> [String] { defaults.stringArray(forKey: key) ?? [] }
         return Self(isExpanded: { stored().contains($0) }, setExpanded: { id, expanded in
             var ids = stored().filter { $0 != id }

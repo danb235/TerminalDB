@@ -7,7 +7,7 @@ NSUserDefaults *TerminalDBPreferences(void) {
     dispatch_once(&once, ^{
         NSProcessInfo *process = NSProcessInfo.processInfo;
         BOOL testing = [process.environment[@"TERMINALDB_PEER_QA"] isEqualToString:@"1"];
-        for (NSString *flag in @[@"--self-test", @"--terminal-qa", @"--visual-qa", @"--background-tab-qa"]) {
+        for (NSString *flag in @[@"--self-test", @"--peer-self-test", @"--terminal-qa", @"--visual-qa", @"--background-tab-qa"]) {
             if ([process.arguments containsObject:flag]) testing = YES;
         }
         if (!testing) {
