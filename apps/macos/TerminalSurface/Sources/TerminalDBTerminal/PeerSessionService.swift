@@ -102,7 +102,7 @@ public final class TDBSessionServer: NSObject {
             }
             if operation == "aws.status" {
                 inFlight.remove(receiptKey)
-                var result = aws.status()
+                var result = SharedAWSRemotePolicy.reply(aws.status(), local: local)
                 result["capabilities"] = SharedAWSRemotePolicy.capabilities(local: local, controlling: controls)
                 result["type"] = "reply"; result["requestId"] = requestID
                 client.connection.send(result); return
@@ -118,7 +118,7 @@ public final class TDBSessionServer: NSObject {
                        queuedAuthorization: authorize) { [weak self, weak client] payload in
                 guard let self else { return }
                 self.inFlight.remove(receiptKey)
-                var reply = payload; reply["type"] = "reply"; reply["requestId"] = requestID
+                var reply = SharedAWSRemotePolicy.reply(payload, local: local); reply["type"] = "reply"; reply["requestId"] = requestID
                 if SharedAWSRemotePolicy.receiptOperations.contains(operation) {
                     self.receipts.remember(principal: requestPrincipal, request: requestID, result: reply)
                 }

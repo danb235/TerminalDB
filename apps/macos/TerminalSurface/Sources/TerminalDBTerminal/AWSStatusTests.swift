@@ -167,6 +167,7 @@ enum AWSStatusTests {
                                 "expectedEnd": now.timeIntervalSince1970 + 3000, "duration": 3600.0, "durationSource": "learned",
                                 "canRestart": true, "clientSecret": "tdb-test-must-not-enter-status"]]
         full["configWritable"] = false
+        full["configBackupDirectory"] = "/Users/fixture/Library/Application Support/TerminalDB/aws-profiles/backups"
         full["configIssue"] = "The AWS configuration folder is read-only."
         full["pendingSignIn"] = ["id": sessionID, "kind": "console", "name": "new-console", "attempt": "00000000-0000-4000-8000-000000000001", "dpopKey": "tdb-test-must-not-enter-status"]
         full["authentication"] = [native.id: ["state": "current", "sessionId": sessionID, "sessionName": "shared-session"]]
@@ -199,6 +200,23 @@ enum AWSStatusTests {
         try check(cachedSessions[0]["expectedEnd"] as? Double == now.timeIntervalSince1970 + 3000 && cachedSessions[0]["canRestart"] as? Bool == true)
         try check(cachedSessions[0]["profileIds"] as? [String] == [native.id] && cachedSessions[0]["clientSecret"] == nil)
         try check(cached["configWritable"] as? Bool == false && cached["configIssue"] as? String == "The AWS configuration folder is read-only.")
+        // The backups folder survives the cache, so the windows that read
+        // only the cached status can show it. Anything that is not a plain
+        // absolute path is dropped.
+        try check(cached["configBackupDirectory"] as? String == "/Users/fixture/Library/Application Support/TerminalDB/aws-profiles/backups")
+        try check(serialized.contains("configBackupDirectory"))
+        for invalid in ["relative/backups", "", "/line\nbreak", "/" + String(repeating: "a", count: 4096), 7, ["/list"], true] as [Any] {
+            var odd = full; odd["configBackupDirectory"] = invalid
+            let oddCache = SharedAWSStatusCache()
+            try check(oddCache.replace(odd, ticket: oddCache.ticket(), now: now))
+            let oddCatalog = oddCache.envelope(now: now)["catalog"] as? [String: Any] ?? [:]
+            try check(oddCatalog["configBackupDirectory"] == nil && oddCatalog["configWritable"] as? Bool == false)
+        }
+        // Another Mac is never sent the path, in a status or a catalog reply.
+        let forPeer = SharedAWSRemotePolicy.reply(fullEnvelope, local: false)
+        try check((forPeer["catalog"] as? [String: Any])?["configBackupDirectory"] == nil && (forPeer["catalog"] as? [String: Any])?.count == cached.count - 1 && forPeer["state"] as? String == "ready")
+        try check(SharedAWSRemotePolicy.reply(full, local: false)["configBackupDirectory"] == nil && SharedAWSRemotePolicy.reply(full, local: false).count == full.count - 1)
+        try check((SharedAWSRemotePolicy.reply(fullEnvelope, local: true)["catalog"] as? [String: Any])?["configBackupDirectory"] != nil && SharedAWSRemotePolicy.reply(full, local: true)["configBackupDirectory"] != nil)
         try check((cached["pendingSignIn"] as? [String: Any])?["name"] as? String == "new-console" && (cached["pendingSignIn"] as? [String: Any])?.count == 4)
         try check((cached["authentication"] as? [String: [String: Any]])?[native.id]?["sessionId"] as? String == sessionID)
         try check(cached["signInSecrets"] == nil)

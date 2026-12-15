@@ -741,6 +741,18 @@ final class AWSProfileConfiguration {
     // installed atomically. Comments, unknown keys, ordering and unrelated
     // sections are preserved byte for byte.
 
+    // The private folder that holds a copy of the configuration from before
+    // each edit, created on first use so there is always something to show.
+    // Nil when it cannot be made safely.
+    func backupDirectory() -> URL? {
+        let backups = root.appendingPathComponent("backups")
+        do {
+            try directory(root, create: true, privateMode: true)
+            try directory(backups, create: true, privateMode: true)
+            return backups
+        } catch { return nil }
+    }
+
     // Whether the app may edit ~/.aws/config, and a sentence explaining why
     // not. A missing file or directory is fine: it is created on first use.
     func editability() -> (writable: Bool, issue: String) {

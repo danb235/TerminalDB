@@ -1,6 +1,17 @@
 import Foundation
 
 enum SharedAWSRemotePolicy {
+    // Keys that only make sense on the Mac they describe: a path there is
+    // of no use to another Mac, and is not sent to one.
+    static let localOnlyCatalogKeys: Set<String> = ["configBackupDirectory"]
+    // A reply as a client may see it. Catalog replies carry the keys at the
+    // top level, and status replies under "catalog".
+    static func reply(_ reply: [String: Any], local: Bool) -> [String: Any] {
+        guard !local else { return reply }
+        var result = reply.filter { !localOnlyCatalogKeys.contains($0.key) }
+        if let catalog = result["catalog"] as? [String: Any] { result["catalog"] = catalog.filter { !localOnlyCatalogKeys.contains($0.key) } }
+        return result
+    }
     static let readOperations: Set<String> = ["aws.status", "aws.catalog"]
     static let remoteManagement: Set<String> = ["aws.check", "aws.refresh", "aws.use", "aws.source.enable", "aws.remove"]
     // Editing ~/.aws/config and listing a sign-in's accounts happen only on
@@ -238,6 +249,9 @@ final class SharedAWSStatusCache {
         }
         if let pending = raw["pendingSignIn"] as? [String: Any] { safe["pendingSignIn"] = typed(pending, strings: ["id", "kind", "name", "attempt"]) }
         safe["configWritable"] = flag(raw["configWritable"])
+        // The folder of copies kept before each edit, for this Mac's own windows.
+        if let backups = text(raw["configBackupDirectory"], limit: 4096), backups.hasPrefix("/"),
+           !backups.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) { safe["configBackupDirectory"] = backups }
         safe["configIssue"] = text(raw["configIssue"], limit: 512)
         return safe
     }
