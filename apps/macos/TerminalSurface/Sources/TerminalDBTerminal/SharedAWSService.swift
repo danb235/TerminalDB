@@ -1032,14 +1032,19 @@ final class SharedAWSService {
                     // ended, was signed out, or was never this sign-in's own
                     // (the cache an edited sign-in leaves behind). Signing
                     // in during a live session reuses it, so a known start
-                    // stays. When no start is known, the estimate runs from
-                    // now, and nothing is learned from a start that may be late.
+                    // stays. When no start is known, or the estimated end of
+                    // the known one has passed, the estimate runs from now,
+                    // and nothing is learned from a start that may be late.
+                    // A token this sign-in wrote is never evidence that the
+                    // session before outlived its estimate.
                     var record = document.sessions?[sessionKey] ?? SharedAWSSessionRecord()
                     let written = context.session.flatMap { configuration.ssoSessionCacheStatus(for: $0).modifiedAt }
                     let rewritten = written != nil && written != context.cacheWrittenBefore
                     let new = fresh || (rewritten && !context.usableBefore)
-                    if new || (rewritten && record.signedInAt == nil) {
-                        record.signedInAt = Date().timeIntervalSince1970; record.fresh = new; record.endedAt = nil
+                    let now = Date().timeIntervalSince1970
+                    let passed = record.signedInAt.map { now >= $0 + record.duration } ?? true
+                    if new || (rewritten && passed) {
+                        record.signedInAt = now; record.fresh = new; record.endedAt = nil
                         setSession(sessionKey, record)
                     }
                 }
@@ -2566,6 +2571,55 @@ enum SharedAWSServiceTests {
         try check(nativeRemoved["error"] == nil)
         try check((nativeRemoved["sources"] as? [String])?.isEmpty == true)
         try check(try Data(contentsOf: config) == original)
+        // Sharing a profile again after Stop Sharing publishes it again:
+        // with the credentials AWS CLI still has cached (the same keys and
+        // the same expiry), and with newly issued ones.
+        func reshare(_ expected: String, key: String?, line: UInt = #line) throws {
+            // The unshared profile reads Ready first, as it does in the window.
+            try check(try request("aws.check", ["profileId": id, "manual": true])["accepted"] as? Bool == true, line: line)
+            _ = try waitCheck(id, "ready", line: line)
+            let again = try request("aws.source.enable", ["profileId": id])
+            try check(again["error"] == nil && (again["sources"] as? [String]) == [id], line: line)
+            let deadline = Date().addingTimeInterval(8)
+            var state = "checking", issued: String?
+            while state == "checking" && Date() < deadline {
+                state = (try request("aws.catalog")["sourceChecks"] as? [String: [String: Any]])?[id]?["state"] as? String ?? "checking"
+                if state == "checking" { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+            }
+            try check(state == expected, line: line)
+            issued = (try request("aws.credentials", ["profileId": id])["credentials"] as? [String: Any])?["AccessKeyId"] as? String
+            try check(issued == key, line: line)
+            try check((try request("aws.catalog")["accounts"] as? [[String: Any]])?.isEmpty == (key == nil), line: line)
+        }
+        func stopSharing(line: UInt = #line) throws {
+            let stopped = try request("aws.remove", ["profileId": id])
+            try check(stopped["error"] == nil && (stopped["sources"] as? [String])?.isEmpty == true, line: line)
+            try check(try request("aws.credentials", ["profileId": id])["error"] != nil && (try Data(contentsOf: config)) == original, line: line)
+        }
+        try reshare("ready", key: "tdb-test-access-key")
+        try stopSharing()
+        try reshare("ready", key: "tdb-test-access-key")
+        try stopSharing()
+        // Temporary credentials have one fixed expiry. The same keys coming
+        // back with a later one are refused, shared before or not. AWS CLI
+        // returns a cached credential unchanged and gets new keys whenever
+        // it asks AWS again, so only a stand-in CLI can produce this.
+        let expiryFile = root.appendingPathComponent("expiration")
+        let issuedExpiry = try Data(contentsOf: expiryFile)
+        try Data(ISO8601DateFormatter().string(from: Date().addingTimeInterval(1200)).utf8).write(to: expiryFile)
+        try reshare("checkFailed", key: nil)
+        try check(try request("aws.refresh", ["profileId": id])["accepted"] as? Bool == true)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        _ = try waitCheck(id, "checkFailed")
+        try stopSharing()
+        // Newly issued keys share again at once, whatever came before.
+        try Data("reshared".utf8).write(to: root.appendingPathComponent("generation"))
+        try reshare("ready", key: "tdb-test-access-key-reshared")
+        try stopSharing()
+        try FileManager.default.removeItem(at: root.appendingPathComponent("generation"))
+        try issuedExpiry.write(to: expiryFile)
+        try reshare("ready", key: "tdb-test-access-key")
+        try stopSharing()
         try check(try request("aws.share", ["profileId": id, "targetName": "test"])["error"] != nil)
         try check(try Data(contentsOf: config) == original)
         let shared = try request("aws.share", ["profileId": id, "targetName": "test", "replaceSource": true])
@@ -4296,6 +4350,42 @@ enum SharedAWSServiceTests {
         try check(service.status()["state"] as? String == "ready")
         service.watchStatusForTesting()
         try check(service.status()["state"] as? String == "ready" && ((service.status()["catalog"] as? [String: Any])?["signIns"] as? [[String: Any]] ?? []).contains { $0["name"] as? String == "fresh" })
+        // A sign-in whose estimated end has passed, with nothing yet saying
+        // that it ended, may or may not still be alive. Signing in from there
+        // times the session from now. The token that sign-in wrote does not
+        // say the session before outlived its estimate, so the length stays.
+        func signInPastEstimate(_ title: String, line: UInt = #line) throws -> (before: [String: Any], after: [String: Any]) {
+            let entry = signIn(try request("aws.catalog"), title)
+            let key = entry["id"] as? String ?? "", length = entry["duration"] as? Double ?? 0
+            try check(length >= 900 && entry["state"] as? String == "signedIn" && entry["signedInAt"] != nil, line: line)
+            // The token was last written before the estimated end.
+            try files.setAttributes([.modificationDate: Date().addingTimeInterval(-2000)], ofItemAtPath: cacheFile(title).path)
+            service.ageSignInForTesting(key, by: length + 1000 - (Date().timeIntervalSince1970 - (entry["signedInAt"] as? Double ?? 0)))
+            let passed = signIn(try request("aws.catalog"), title)
+            try check(passed["state"] as? String == "signedIn" && passed["endedAt"] == nil && (passed["expectedEnd"] as? Double ?? .infinity) < Date().timeIntervalSince1970, line: line)
+            try check(passed["duration"] as? Double == length && passed["durationSource"] as? String == entry["durationSource"] as? String, line: line)
+            settle(0.05)
+            let since = Date().timeIntervalSince1970
+            try check(try request("aws.signIn.start", ["ssoSession": title])["accepted"] as? Bool == true, line: line)
+            let done = try waitFor { $0["signInAttempt"] as? String == "" && (signIn($0, title)["signedInAt"] as? Double ?? 0) >= since }
+            let after = signIn(done, title), start = after["signedInAt"] as? Double ?? 0
+            try check(after["state"] as? String == "signedIn" && start >= since && start <= Date().timeIntervalSince1970 && after["endedAt"] == nil, line: line)
+            try check(after["duration"] as? Double == length && after["durationSource"] as? String == entry["durationSource"] as? String && after["expectedEnd"] as? Double == start + length, line: line)
+            // Later status rebuilds see the new token and still learn nothing.
+            let again = signIn(try request("aws.catalog"), title)
+            try check(again["duration"] as? Double == length && again["durationSource"] as? String == entry["durationSource"] as? String && again["signedInAt"] as? Double == start, line: line)
+            return (passed, after)
+        }
+        let pastDefault = try signInPastEstimate("fresh")
+        try check(pastDefault.after["duration"] as? Double == SharedAWSSessionRecord.defaultDuration && pastDefault.after["durationSource"] as? String == "default")
+        // The same from a length that was learned earlier.
+        let freshKey = pastDefault.after["id"] as? String ?? ""
+        service.ageSignInForTesting(freshKey, by: SharedAWSSessionRecord.defaultDuration + 1000)
+        let freshLearned = signIn(try request("aws.catalog"), "fresh")
+        try check(freshLearned["durationSource"] as? String == "learned" && freshLearned["duration"] as? Double == SharedAWSSessionRecord.defaultDuration + 1800)
+        let pastLearned = try signInPastEstimate("fresh")
+        try check(pastLearned.after["duration"] as? Double == SharedAWSSessionRecord.defaultDuration + 1800 && pastLearned.after["durationSource"] as? String == "learned")
+        try check(signIn(try request("aws.session.configure", ["ssoSessionId": freshKey]), "fresh")["durationSource"] as? String == "default")
         // A sign-in first seen already signed in has no known start. Signing
         // in through TerminalDB gives it one, timed from then.
         let unknownSaved = try request("aws.signIn.save", ["name": "seen late", "startURL": "https://late.awsapps.com/start", "region": "us-east-1"])
