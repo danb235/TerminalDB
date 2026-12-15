@@ -5,7 +5,7 @@ private final class AWSAccessList: NSStackView {
 }
 
 // The message line under the list. It takes no room while it has nothing to say.
-private final class AWSStatusLine: NSTextField {
+private final class AWSStatusField: NSTextField {
     override var stringValue: String { didSet { isHidden = stringValue.isEmpty } }
 }
 
@@ -106,12 +106,16 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
     private let agent = TDBSessionClient()
     private let list = AWSAccessList()
     private let scroll = NSScrollView()
-    private let status = AWSStatusLine(wrappingLabelWithString: "")
+    private let status = AWSStatusField(wrappingLabelWithString: "")
     // "Updating…" is shown only when a refresh takes longer than this.
     private var staleNoticeDelay: TimeInterval = 1.2
     private var staleSince: Date?
     private var staleNoticeShown = false
     private var staleTimer: Timer?
+    private var settledSignIns: [String: AWSSignInPresentation] = [:]
+    private var attemptBefore: AWSSignInPresentation?
+    private var attemptRunning = false
+    private var lastManagedName: String?
     // Sign In to All: the sign-ins still to start, the one running, and
     // whether that one has been seen running.
     private let signInAllBar = NSStackView()
@@ -794,9 +798,9 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             for name in ["twin-admin", "twin-admin-copy"] {
                 try check(try titles(menu(name)) == ["Share with Approved Macs", "", "Edit…", "Delete Profile…"], "each name has its own actions: " + name)
                 try perform(try menu(name), "Edit…")
-                try check(managed.last?.0 == "editProfile" && managed.last?.1 == twinA.id, "edit routing for " + name)
+                try check(managed.last?.0 == "editProfile" && managed.last?.1 == twinA.id && view.lastManagedName == name, "a twin row's Edit carries its own name: " + name)
                 try perform(try menu(name), "Delete Profile…")
-                try check(managed.last?.0 == "deleteProfile" && managed.last?.1 == twinA.id, "delete routing for " + name)
+                try check(managed.last?.0 == "deleteProfile" && managed.last?.1 == twinA.id && view.lastManagedName == name, "a twin row's Delete carries its own name: " + name)
             }
             disclosure()?.performClick(nil)
             try check(disclosure()?.title == "3 profiles" && profileRows().isEmpty, "the collapsed count still matches the configuration")
@@ -960,10 +964,38 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             try check(view.status.stringValue.isEmpty && view.status.isHidden, "a finished sign-in is left to the header")
             view.applyCatalogStatus(["phase": "Signed in."])
             try check(view.status.stringValue.isEmpty, "Signed in is not repeated under the list")
-            view.applyCatalogStatus(["phase": "AWS sign-in failed. Try again."])
-            try check(view.status.stringValue == "AWS sign-in failed. Try again." && !view.status.isHidden, "a failure is still reported")
-            view.applyCatalogStatus(["phase": "AWS sign-in cancelled. Existing cached profile access is kept until it expires."])
-            try check(view.status.stringValue.hasPrefix("AWS sign-in cancelled"), "a cancellation is still reported")
+            // The words do not decide. Healthy sign-ins keep the line quiet
+            // even when the sentence sounds like trouble.
+            view.applyCatalogStatus(["phase": "No failed or denied checks remain. Nothing could not be renewed."])
+            try check(view.status.stringValue.isEmpty && view.status.isHidden, "a problem word under healthy sign-ins shows nothing")
+            // And a calm sentence is shown when a sign-in needs attention.
+            view.catalog = signedCatalog(sso("signedOut")); view.lastPhase = ""
+            view.applyCatalogStatus(["phase": "All set."])
+            try check(view.status.stringValue == "All set." && !view.status.isHidden, "a calm sentence shows when a sign-in needs attention")
+            // An attempt is judged by what became of its sign-in.
+            func phaseSnapshot(_ signIn: [String: Any], _ phase: String, signing: String = "") -> NSDictionary {
+                var value = signedCatalog(signIn); value["phase"] = phase; value["signInProfile"] = signing
+                return ["catalog": value, "state": "ready", "stale": false]
+            }
+            view.status.stringValue = ""
+            view.applyStatusSnapshot(phaseSnapshot(sso("signedOut"), ""))
+            view.applyStatusSnapshot(phaseSnapshot(sso("signingIn"), progress, signing: engineering.id))
+            try check(view.status.stringValue.isEmpty, "a running attempt is left to its header")
+            view.applyStatusSnapshot(phaseSnapshot(sso("signedOut"), "The browser window was closed."))
+            try check(view.status.stringValue == "The browser window was closed.", "an attempt that ended signed out is reported, whatever its words")
+            view.applyStatusSnapshot(phaseSnapshot(sso("signingIn"), progress, signing: engineering.id))
+            view.applyStatusSnapshot(phaseSnapshot(sso("signedIn", end: time + 8 * 3600), "No failed sign-in. Access was not denied."))
+            try check(view.status.stringValue.isEmpty && view.status.isHidden, "an attempt that signed in is quiet, whatever its words")
+            // Reauthenticating: still signed in either way, so only a newer
+            // sign-in time counts as success.
+            view.applyStatusSnapshot(phaseSnapshot(sso("signingIn", end: time + 8 * 3600), progress, signing: engineering.id))
+            view.applyStatusSnapshot(phaseSnapshot(sso("signedIn", end: time + 8 * 3600), "The earlier session is kept."))
+            try check(view.status.stringValue == "The earlier session is kept.", "a reauthentication that changed nothing is reported")
+            view.applyStatusSnapshot(phaseSnapshot(sso("signingIn", end: time + 8 * 3600), progress, signing: engineering.id))
+            view.applyStatusSnapshot(phaseSnapshot(sso("signedIn", end: time + 9 * 3600), completed))
+            try check(view.status.stringValue.isEmpty, "a reauthentication that renewed the session is quiet")
+            view.catalog = signedCatalog(healthy); view.attemptBefore = nil; view.attemptRunning = false; view.settledSignIns.removeAll()
+            view.lastPhase = nil; view.status.stringValue = ""
             view.applyActionResult("aws.signIn.start", result: ["accepted": true])
             try check(view.status.stringValue.isEmpty && view.status.isHidden, "a started sign-in is left to the header")
             view.applyActionResult("aws.signIn.start", result: ["error": "AWS sign-in could not start."])
@@ -987,6 +1019,11 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
                 let bar = view.signInAllBar.convert(view.signInAllBar.bounds, to: content), listRect = view.scroll.convert(view.scroll.bounds, to: content)
                 try check(bar.minY >= listRect.maxY && bar.maxY <= view.subtitle.convert(view.subtitle.bounds, to: content).minY + 60 && view.signInAllButton.fittingSize.width <= view.signInAllButton.frame.width + 1, "Sign In to All sits above the list")
             }
+            let arranged = view.list.arrangedSubviews
+            let setupIndex = arranged.firstIndex { $0.identifier?.rawValue == "aws-sharing-setup" }
+            let lastRow = arranged.lastIndex { ["aws-session-row", "aws-profile-row", "aws-group-heading"].contains($0.identifier?.rawValue ?? "") }
+            try check(arranged.first?.identifier?.rawValue == "aws-session-row" && setupIndex != nil && lastRow != nil && setupIndex! > lastRow!
+                      && arranged.filter { $0.identifier?.rawValue == "aws-sharing-setup" }.count == 1, "Choose Macs comes after the sign-ins and profiles, not between Sign In to All and the list")
             snapshot("sign-in-to-all", size: NSSize(width: 600, height: 520))
             let beforeAll = requested.count
             view.signInAllButton.performClick(nil)
@@ -1619,6 +1656,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         snapshotMessage = snapshot["message"] as? String
         snapshotStale = snapshot["stale"] as? Bool == true || snapshotState != "ready"
         catalog = envelope ?? (snapshot as? [String: Any] ?? [:])
+        trackSignInAttempt()
         applyCatalogStatus(catalog, restoreFreshState: wasStale && !snapshotStale && staleNoticeShown)
         if snapshotStale {
             // A refresh that is over within a moment says nothing. One that
@@ -1653,14 +1691,30 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
     }
 
     // A sign-in's header already says that it is signing in or signed in. The
-    // line under the list repeats the service only when it says more than
-    // that: a failure, a cancellation, or something left to do.
+    // line under the list repeats the service only when the sign-ins
+    // themselves say there is more: an attempt that ended without signing
+    // in, or a sign-in that needs attention.
     private func displayed(_ phase: String) -> String {
         guard checksItself, !phase.isEmpty else { return phase }
-        let text = phase.lowercased()
-        let informative = ["fail", "could not", "couldn’t", "couldn't", "did not", "didn’t", "didn't", "cannot", "can’t", "can't", "denied", " but ", "still needs",
-                           "cancel", "expired", "try again", "unavailable", " not ", "error"]
-        return informative.contains(where: text.contains) ? phase : ""
+        let signIns = AWSSignInPresentation.signIns(catalog: catalog) ?? []
+        let attempt = attemptBefore.map { before in (before: before, after: signIns.first { $0.id == before.id }) }
+        return AWSSignInPresentation.statusLine(phase: phase, attempt: attempt, signIns: signIns, now: now).shown
+    }
+
+    // Remembers each sign-in as it last stood while no browser sign-in was
+    // running for it, and which one the latest attempt was for.
+    private func trackSignInAttempt() {
+        let signIns = AWSSignInPresentation.signIns(catalog: catalog) ?? []
+        let selected = catalog["signInProfile"] as? String ?? ""
+        for signIn in signIns {
+            let running = signIn.state == "signingIn" || (!selected.isEmpty && signIn.profileIDs.contains(selected))
+            if running { if attemptBefore?.id != signIn.id || !attemptRunning { attemptBefore = settledSignIns[signIn.id] ?? signIn }; }
+            else { settledSignIns[signIn.id] = signIn }
+        }
+        let wasRunning = attemptRunning
+        attemptRunning = signIns.contains { $0.id == attemptBefore?.id && ($0.state == "signingIn" || (!selected.isEmpty && $0.profileIDs.contains(selected))) }
+        // The outcome is judged against the sign-in as it stood before.
+        if let before = attemptBefore, !attemptRunning, !wasRunning { settledSignIns[before.id] = signIns.first { $0.id == before.id } ?? before }
     }
 
     // The header of a running sign-in carries its Cancel. The footer offers
@@ -1880,7 +1934,9 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
     }
 
     private enum Management {
-        case addSignIn, addProfiles(String), editSignIn(String), deleteSignIn(String), editProfile(String), deleteProfile(String)
+        case addSignIn, addProfiles(String), editSignIn(String), deleteSignIn(String)
+        // A row stands for one configured name, so it names the profile.
+        case editProfile(String, name: String? = nil), deleteProfile(String, name: String? = nil)
         var name: String {
             switch self {
             case .addSignIn: return "addSignIn"
@@ -1894,7 +1950,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         var id: String {
             switch self {
             case .addSignIn: return ""
-            case .addProfiles(let id), .editSignIn(let id), .deleteSignIn(let id), .editProfile(let id), .deleteProfile(let id): return id
+            case .addProfiles(let id), .editSignIn(let id), .deleteSignIn(let id), .editProfile(let id, _), .deleteProfile(let id, _): return id
             }
         }
     }
@@ -1914,14 +1970,20 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
 
     private func manage(_ action: Management) {
         guard canManageProfiles, canMutate, !pending, configWritable else { return }
+        switch action {
+        case .editProfile(_, let name), .deleteProfile(_, let name): lastManagedName = name
+        default: lastManagedName = nil
+        }
         if let manageForTesting { manageForTesting(action.name, action.id); return }
         switch action {
         case .addSignIn: editor.addSignIn()
         case .addProfiles(let id): editor.addProfiles(signInID: id)
         case .editSignIn(let id): editor.editSignIn(signInID: id)
         case .deleteSignIn(let id): editor.deleteSignIn(signInID: id)
-        case .editProfile(let id): editor.editProfile(profileID: id)
-        case .deleteProfile(let id): editor.deleteProfile(profileID: id)
+        case .editProfile(let id, let name):
+            if let name { editor.editProfile(profileID: id, name: name) } else { editor.editProfile(profileID: id) }
+        case .deleteProfile(let id, let name):
+            if let name { editor.deleteProfile(profileID: id, name: name) } else { editor.deleteProfile(profileID: id) }
         }
     }
 
@@ -2239,7 +2301,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
     }
 
     // Everything a profile can do that is not its one row button.
-    private func addProfileMenuItems(_ item: AWSProfilePresentation, source: Bool, to menu: NSMenu) {
+    private func addProfileMenuItems(_ item: AWSProfilePresentation, name: String, source: Bool, to menu: NSMenu) {
         let id = item.id, receiver = item.isInstalled && !source
         if allows("aws.source.enable") && !source && item.hasLocalProfile {
             addMenuItem(AWSProfileRowAction.shareAccess.title, to: menu) { [weak self] in self?.request("aws.source.enable", ["profileId": id]) }
@@ -2272,10 +2334,10 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         if canManageProfiles && item.hasLocalProfile {
             separate(menu)
             if !item.isInstalled {
-                addMenuItem("Edit…", to: menu, enabled: configWritable) { [weak self] in self?.manage(.editProfile(id)) }
+                addMenuItem("Edit…", to: menu, enabled: configWritable) { [weak self] in self?.manage(.editProfile(id, name: name)) }
                 if !configWritable { menu.items.last?.toolTip = configIssue }
             }
-            addMenuItem("Delete Profile…", to: menu, enabled: configWritable) { [weak self] in self?.manage(.deleteProfile(id)) }
+            addMenuItem("Delete Profile…", to: menu, enabled: configWritable) { [weak self] in self?.manage(.deleteProfile(id, name: name)) }
             if !configWritable { menu.items.last?.toolTip = configIssue }
         }
     }
@@ -2404,7 +2466,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             }
         } else if let console {
             separate(menu)
-            addProfileMenuItems(console.item, source: console.source, to: menu)
+            addProfileMenuItems(console.item, name: console.name, source: console.source, to: menu)
         }
         let more = moreButton(menu, label: "Actions for " + name)
         more.identifier = .init("aws-session-actions")
@@ -2521,9 +2583,6 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             addRow(sharingSetupRow("Receive AWS access from another Mac in Sharing. Profiles you already use with the AWS CLI appear here automatically.", buttonTitle: "Set Up Sharing"))
             return
         }
-        if isLocalWorkstation && !sources.isEmpty && (peerState["awsPeers"] as? [String] ?? []).isEmpty && (!embedded || agent.connected) {
-            addRow(sharingSetupRow("Choose which Macs receive the profiles you share.", buttonTitle: "Choose Macs"))
-        }
         // One row per configured name: two profiles for the same account and
         // role are both listed, and the counts match the configuration.
         func models(_ item: AWSProfilePresentation, _ signIn: AWSSignInPresentation?) -> [ProfileRowModel] {
@@ -2558,6 +2617,12 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         let others = profileRows.filter { !claimed.contains($0.id) }
         if !others.isEmpty && headers > 0 { addListRow(groupHeading(isLocalWorkstation ? "Other profiles" : "Other profiles on " + workstationName)) }
         for item in others { for value in models(item, nil) { addListRow(profileRow(value, grouped: false)) } }
+        // Sharing comes after the sign-ins and profiles, so nothing stands
+        // between Sign In to All and the sign-ins it acts on.
+        if isLocalWorkstation && !sources.isEmpty && (peerState["awsPeers"] as? [String] ?? []).isEmpty && (!embedded || agent.connected) {
+            let setup = sharingSetupRow("Choose which Macs receive the profiles you share.", buttonTitle: "Choose Macs")
+            setup.identifier = .init("aws-sharing-setup"); addRow(setup)
+        }
         let caption: String
         if !isLocalWorkstation {
             caption = remoteRequiresControl ? "Take Control to manage profiles on " + workstationName + ". Sign-in opens on This Mac."
@@ -2611,7 +2676,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         marker.toolTip = presentation.authenticationTooltip
         title.toolTip = [model.name, identity.stringValue, marker.stringValue].filter { !$0.isEmpty }.joined(separator: "\n")
         if !model.otherNames.isEmpty {
-            title.toolTip = (title.toolTip ?? "") + "\nUses the same account and role as " + model.otherNames.joined(separator: ", ") + ". Status and sharing apply to all of them. Edit and Delete ask which name to change."
+            title.toolTip = (title.toolTip ?? "") + "\nUses the same account and role as " + model.otherNames.joined(separator: ", ") + ". Status and sharing apply to all of them. Edit and Delete act on this name only."
         }
         state.toolTip = model.status.tooltip
         var primary = model.actions.lazy.compactMap { self.profileButton($0, item: item) }.first
@@ -2623,7 +2688,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         }
         primary?.identifier = .init("aws-profile-primary"); primary?.controlSize = .small
         let menu = NSMenu(); menu.autoenablesItems = false; menu.delegate = self
-        addProfileMenuItems(item, source: model.source, to: menu)
+        addProfileMenuItems(item, name: model.name, source: model.source, to: menu)
         let more = moreButton(menu, label: "Actions for " + model.name)
         more.identifier = .init("aws-profile-actions")
         let row = NSView(); row.identifier = .init("aws-profile-row"); row.translatesAutoresizingMaskIntoConstraints = false

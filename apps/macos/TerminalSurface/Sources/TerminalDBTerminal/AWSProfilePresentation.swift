@@ -529,6 +529,38 @@ struct AWSSignInPresentation {
     }
 }
 
+// The line under the list of sign-ins. Whether it is worth showing is a fact
+// about the sign-ins, never a guess from the words of the text.
+struct AWSStatusLine: Equatable {
+    var text: String
+    var needsAttention: Bool
+    /// What the panel shows: nothing while the headers already say it all.
+    var shown: String { needsAttention ? text : "" }
+}
+
+extension AWSSignInPresentation {
+    /// True when a sign-in attempt has ended without signing in. `before` is
+    /// the sign-in as it stood before the attempt and `after` is it now.
+    static func attemptNeedsAttention(before: Self, after: Self?, now: Date = Date()) -> Bool {
+        guard let after else { return true }
+        if after.state == "signingIn" { return false }
+        guard after.state == "signedIn", !after.needsSignIn(now: now) else { return true }
+        // Signing in again while still signed in only succeeded if the
+        // recorded sign-in time moved forward.
+        let wasSignedIn = before.state == "signedIn" && !before.needsSignIn(now: now)
+        return wasSignedIn && (after.signedInAt ?? 0) <= (before.signedInAt ?? 0)
+    }
+
+    /// The service's sentence, with whether it says more than the headers do.
+    /// `attempt` is the sign-in the last browser sign-in was for, before and
+    /// now. Without one, the line matters when any sign-in needs attention.
+    static func statusLine(phase: String, attempt: (before: Self, after: Self?)?, signIns: [Self], now: Date = Date()) -> AWSStatusLine {
+        guard !phase.isEmpty else { return .init(text: "", needsAttention: false) }
+        if let attempt { return .init(text: phase, needsAttention: attemptNeedsAttention(before: attempt.before, after: attempt.after, now: now)) }
+        return .init(text: phase, needsAttention: signIns.contains { $0.summary(profileCount: $0.profileIDs.count, now: now).needsAttention })
+    }
+}
+
 // The name earlier code used for the same helpers.
 typealias AWSSessionPresentation = AWSSignInPresentation
 
