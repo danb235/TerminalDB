@@ -292,4 +292,4 @@ Visible browser outcomes (local preview, Chrome through Playwright):
 Not executed or still pending:
 
 - The public site still serves the previous page until this change deploys.
-- Screenshot URLs use `?v=NEXT` until the release version is known.
+- Screenshot URLs use `?v=0.7.0`, the release these captures were taken for.

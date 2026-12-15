@@ -7,6 +7,8 @@ and TerminalDB uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-15
+
 ### Added
 
 - See when your AWS sign-ins end in the terminal footer. It stays quiet while
@@ -125,6 +127,9 @@ and TerminalDB uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   to a file that does not exist.
 - Stop cutting off button titles on the AWS and Claude pages of Accounts on
   systems that draw text wider.
+- Keep **Refresh Usage**, **Add Claude Account…** and **Sharing…** visible on
+  the Claude page of Accounts in a short window. The account list scrolls
+  above them.
 - Recover when a background service fails to start, for example after a macOS
   update, instead of showing **Reconnecting** indefinitely. TerminalDB confirms
   that each service answers, registers a stopped one again, and **Try Now**

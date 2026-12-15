@@ -19,7 +19,7 @@ SCREENSHOTS = {
     "uploads/terminaldb-aws-footer-current.png",
 }
 # Set to the release version when the release is cut. Every screenshot URL carries it.
-SCREENSHOT_VERSION = "NEXT"
+SCREENSHOT_VERSION = "0.7.0"
 
 
 class SiteParser(HTMLParser):
