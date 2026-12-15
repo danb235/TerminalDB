@@ -81,7 +81,9 @@ public final class TDBAWSFooterPresentation: NSObject {
         let ending = active.filter { (seconds($0) ?? Int.max) <= quietSeconds }
         func forms(_ named: (Int) -> String, _ bare: String, _ more: String) -> [String] {
             var result: [String] = []
-            for form in nameLimits.map({ named($0) + more }) + [bare + more, bare] where !result.contains(form) { result.append(form) }
+            let named: [String] = nameLimits.map { named($0) + more }
+            let candidates: [String] = named + [bare + more, bare]
+            for form in candidates where !result.contains(form) { result.append(form) }
             return result
         }
         if signingIn {
