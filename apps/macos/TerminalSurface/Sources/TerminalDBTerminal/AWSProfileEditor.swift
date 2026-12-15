@@ -258,8 +258,30 @@ struct AWSSignInWait {
 // A profile name field that never clips silently: it scrolls while it is being
 // edited, shows an ellipsis otherwise, and carries the whole value as its tooltip.
 final class AWSEditorNameField: NSTextField {
-    override var stringValue: String { didSet { toolTip = stringValue } }
+    override var stringValue: String { didSet { toolTip = stringValue; if wrapsWholeValue { invalidateIntrinsicContentSize() } } }
+    // In the Add Profiles list a name wraps onto more lines instead of
+    // scrolling, so the whole value is on screen in every focus state.
+    private(set) var wrapsWholeValue = false
+    private var wrapWidth: CGFloat = 0
+    func wrapWholeValue(width: CGFloat) {
+        wrapsWholeValue = true; wrapWidth = width
+        usesSingleLineMode = false; maximumNumberOfLines = 0
+        cell?.wraps = true; cell?.isScrollable = false; cell?.lineBreakMode = .byCharWrapping
+        widthAnchor.constraint(equalToConstant: width).isActive = true
+        setContentHuggingPriority(.required, for: .vertical); setContentCompressionResistancePriority(.required, for: .vertical)
+    }
+    // Measured from the text being typed, which the cell does not hold until editing ends.
+    var wrappedHeight: CGFloat {
+        guard let cell else { return 0 }
+        let measure = cell.copy() as? NSTextFieldCell ?? NSTextFieldCell()
+        measure.stringValue = (currentEditor()?.string ?? stringValue).isEmpty ? "x" : (currentEditor()?.string ?? stringValue)
+        return ceil(measure.cellSize(forBounds: NSRect(x: 0, y: 0, width: wrapWidth, height: 10_000)).height)
+    }
+    override var intrinsicContentSize: NSSize {
+        wrapsWholeValue ? NSSize(width: wrapWidth, height: wrappedHeight) : super.intrinsicContentSize
+    }
     func showsWholeValue(editing: Bool) {
+        guard !wrapsWholeValue else { return }
         cell?.wraps = false; cell?.isScrollable = editing
         cell?.lineBreakMode = editing ? .byClipping : .byTruncatingMiddle
     }
@@ -267,7 +289,10 @@ final class AWSEditorNameField: NSTextField {
         if isEditable { showsWholeValue(editing: true) }
         return super.becomeFirstResponder()
     }
-    override func textDidChange(_ notification: Notification) { super.textDidChange(notification); toolTip = stringValue }
+    override func textDidChange(_ notification: Notification) {
+        super.textDidChange(notification); toolTip = stringValue
+        if wrapsWholeValue { invalidateIntrinsicContentSize() }
+    }
     override func textDidEndEditing(_ notification: Notification) {
         super.textDidEndEditing(notification); showsWholeValue(editing: false); toolTip = stringValue
     }
@@ -281,6 +306,8 @@ final class AWSEditorPairRow {
     let check: NSButton
     let field: AWSEditorNameField
     let view: NSStackView
+    static let roleWidth: CGFloat = 150
+    static let nameWidth: CGFloat = 196
     var isChecked: Bool { existing == nil && check.state == .on }
     var name: String { field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -288,17 +315,17 @@ final class AWSEditorPairRow {
         self.account = account; self.role = role; self.existing = existing
         check = NSButton(checkboxWithTitle: role, target: target, action: action)
         check.lineBreakMode = .byTruncatingMiddle; check.toolTip = role
-        // The role keeps its natural width and gives way first. The name takes the rest of the row.
+        // Two fixed columns, so every name field starts at the same left edge.
         check.setContentCompressionResistancePriority(.init(200), for: .horizontal)
-        check.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        check.setContentHuggingPriority(.init(1), for: .horizontal)
+        check.widthAnchor.constraint(equalToConstant: AWSEditorPairRow.roleWidth).isActive = true
         check.identifier = .init("aws-editor-pair"); check.setAccessibilityIdentifier("aws-editor-pair")
         field = AWSEditorNameField(string: existing ?? name)
-        field.showsWholeValue(editing: false); field.toolTip = existing ?? name
-        field.setContentHuggingPriority(.init(1), for: .horizontal); field.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        field.toolTip = existing ?? name
         field.placeholderString = "Profile name"; field.controlSize = .small; field.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         field.identifier = .init("aws-editor-pair-name"); field.setAccessibilityIdentifier("aws-editor-pair-name")
-        field.widthAnchor.constraint(greaterThanOrEqualToConstant: 168).isActive = true
-        view = NSStackView(views: [check, field]); view.orientation = .horizontal; view.spacing = 8; view.alignment = .centerY
+        field.wrapWholeValue(width: AWSEditorPairRow.nameWidth)
+        view = NSStackView(views: [check, field]); view.orientation = .horizontal; view.spacing = 8; view.alignment = .firstBaseline
         view.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 0)
         if let existing {
             check.state = .on; check.isEnabled = false
@@ -380,10 +407,14 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
     private var waitThen: (() -> Void)?
     private var deleting = false
     private var waitHint = ""
+    private var waitRefused: String?
+    private var savedSignInValues: [String]?
     private var canceling = false
     private(set) var cancelFailed = false
     private var keptSelection: [String: (checked: Bool, name: String)] = [:]
     private(set) var directoryIncomplete = false
+    private var errorRows: [AWSEditorPairRow] = []
+    private(set) weak var focusedErrorField: NSTextField?
     private var identityRow: NSGridRow?
 
     private static let width: CGFloat = 440
@@ -573,20 +604,20 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         let title: String, text: String, confirm: String
         if count == 0 {
             title = "Remove the sign-in “" + record.title + "”?"
-            text = "TerminalDB removes this sign-in from the AWS configuration on this Mac and keeps a backup of the previous file. No profiles use this sign-in."
+            text = "TerminalDB removes this sign-in from the AWS configuration on this Mac and " + Self.backupPhrase + ". No profiles use this sign-in."
             confirm = "Remove Sign-In"
         } else {
             let profiles = count == 1 ? "1 profile" : "\(count) profiles"
             var listed = names.prefix(8).joined(separator: ", ")
             if names.count > 8 { listed += " and \(names.count - 8) more" }
             title = "Remove the sign-in “" + record.title + "” and its " + profiles + "?"
-            text = "TerminalDB removes this sign-in and the " + profiles + " that use it from the AWS configuration on this Mac" +
+            text = "TerminalDB removes this sign-in and the " + profiles + (count == 1 ? " that uses it" : " that use it") + " from the AWS configuration on this Mac" +
                 (listed.isEmpty ? "." : ": " + listed + ".") +
-                " A backup of the previous file is kept. Sharing of " + (count == 1 ? "this profile" : "these profiles") +
+                " TerminalDB " + Self.backupPhrase + ". Sharing of " + (count == 1 ? "this profile" : "these profiles") +
                 " from this Mac stops. Credentials already copied to other Macs or tools stay valid until AWS expires them."
             confirm = count == 1 ? "Remove Sign-In and 1 Profile" : "Remove Sign-In and \(count) Profiles"
         }
-        alert(title, text, buttons: [confirm, "Cancel"], destructive: true) { [weak self] choice in
+        alert(title, text, buttons: [confirm, "Cancel"], destructive: true, accessory: backupAccessory(nil)) { [weak self] choice in
             guard choice == 0 else { return }
             self?.sendDelete("aws.signIn.delete", ["id": record.id, "deleteProfiles": count > 0], failure: "The sign-in could not be removed")
         }
@@ -600,6 +631,36 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
     func deleteProfile(profileID: String) {
         guard ready(), !deleting else { return }
         confirmProfileDelete(profileID)
+    }
+
+    // MARK: Backups
+
+    static let backupPhrase = "keeps a backup of the previous file in TerminalDB’s private AWS backups"
+    // The catalog key that would carry the backups folder. The service does not send it yet.
+    static let backupDirectoryKey = "configBackupDirectory"
+    var revealForTesting: ((URL) -> Void)?
+
+    private var backupDirectory: URL? {
+        guard let path = host.catalog()[Self.backupDirectoryKey] as? String, path.hasPrefix("/"), path.utf8.count <= 4096,
+              !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    // Adds "Show Backups in Finder" under an alert when the folder is known.
+    private func backupAccessory(_ other: NSView?) -> NSView? {
+        guard backupDirectory != nil else { return other }
+        let reveal = NSButton(title: "Show Backups in Finder", target: self, action: #selector(revealBackups(_:)))
+        reveal.controlSize = .small; reveal.bezelStyle = .rounded; reveal.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        reveal.identifier = .init("aws-editor-reveal-backups"); reveal.setAccessibilityLabel("Show TerminalDB’s AWS backups in Finder")
+        let stack = NSStackView(views: ([other, reveal] as [NSView?]).compactMap { $0 }); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
+        stack.frame = NSRect(origin: .zero, size: NSSize(width: 300, height: other == nil ? 24 : 58))
+        return stack
+    }
+
+    @objc func revealBackups(_ sender: Any?) {
+        guard let url = backupDirectory else { return }
+        if let revealForTesting { revealForTesting(url); return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     // MARK: Guards and plumbing
@@ -697,7 +758,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
 
     private func reset() {
         epoch += 1; stopWaiting()
-        addingSignIn = false; busy = false; serviceError = nil; notice = nil; savedSignInID = nil; createdConsoleName = nil
+        addingSignIn = false; busy = false; serviceError = nil; notice = nil; savedSignInID = nil; createdConsoleName = nil; savedSignInValues = nil
         signInNameEdited = false; ssoRegionEdited = false; editingSignIn = nil
         directorySignInID = ""; directoryError = ""; directoryState = .loading; pairRows = []; directoryHeaders = []
         keptSelection = [:]; directoryIncomplete = false
@@ -856,7 +917,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         validate()
     }
 
-    private func fail(_ error: String) { busy = false; spinner.stopAnimation(nil); serviceError = explained(error); validate() }
+    private func fail(_ error: String) { busy = false; spinner.stopAnimation(nil); serviceError = explained(error); validate(); revealFirstError() }
 
     // The service's sentence for a concurrent edit does not say what happened.
     private func explained(_ error: String) -> String {
@@ -919,6 +980,8 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
             case .empty, .signInRequired, .failed: return (nil, true)
             case .loaded:
                 let checked = pairRows.filter(\.isChecked), taken = localNames
+                var flagged: [AWSEditorPairRow] = []
+                defer { errorRows = flagged }
                 var problem: String?, counts: [String: Int] = [:]
                 for row in checked { counts[row.name.lowercased(), default: 0] += 1 }
                 for row in pairRows where row.existing == nil {
@@ -932,6 +995,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
                         }
                     }
                     row.field.textColor = issue == nil ? .labelColor : .systemRed
+                    if issue != nil { flagged.append(row) }
                     if problem == nil { problem = issue }
                 }
                 let region = trimmed(profilesRegionBox)
@@ -980,7 +1044,15 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         let text = serviceError ?? state.problem ?? notice ?? ""
         message.stringValue = text; message.isHidden = text.isEmpty
         message.textColor = serviceError != nil || state.problem != nil ? .systemRed : .secondaryLabelColor
+        // Resizing the sheet for a message must not move the list.
+        let listed = step == .directory && directoryState == .loaded
+        let origin = directoryScroll.contentView.bounds.origin
         resize()
+        if listed {
+            root.layoutSubtreeIfNeeded()
+            directoryScroll.contentView.scroll(to: origin); directoryScroll.reflectScrolledClipView(directoryScroll.contentView)
+        } else { errorRows = [] }
+        focusedErrorField = nil
     }
 
     // The service stops sharing when a shared profile's identity changes: a
@@ -994,11 +1066,36 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
                 ? "Saving this change stops sharing 1 profile of this sign-in with your approved Macs. Share it again after you sign in."
                 : "Saving this change stops sharing \(shared) profiles of this sign-in with your approved Macs. Share them again after you sign in."
         }
-        if step == .editProfile, let original = profileOriginal, original.sso, sources.contains(original.id),
+        if step == .editProfile, let original = profileOriginal, original.sso,
            currentAccountID != original.accountID || currentRoleName != original.roleName {
-            return "Saving this change stops sharing this profile with your approved Macs, because its account or role changes. Share it again afterward."
+            var lines: [String] = []
+            if sources.contains(original.id) {
+                lines.append("Saving this change stops sharing this profile with your approved Macs, because its account or role changes. Share it again afterward.")
+            }
+            // Two profiles for one account and role are allowed, so this only informs.
+            let siblings = AWSEditorSignIn.all(host.catalog()).first { $0.kind == "sso" && $0.profileIDs.contains(original.id) }?.profileIDs ?? []
+            if let twin = AWSProfilePresentation.rows(catalog: host.catalog()).first(where: {
+                $0.id != original.id && siblings.contains($0.id) && $0.hasLocalProfile && $0.descriptor.accountID == currentAccountID && $0.descriptor.roleName == currentRoleName
+            }) {
+                lines.append("The profile “" + twin.name + "” already uses this account and role. You can still save: both profiles will then give the same access.")
+            }
+            return lines.joined(separator: "\n")
         }
         return ""
+    }
+
+    // Keeps a name with a problem on screen. Typing only scrolls to the row
+    // being typed in. Actions on many rows, and a refusal from the service, go to
+    // the first problem and put the cursor in it.
+    private func reveal(_ row: AWSEditorPairRow, focus: Bool) {
+        root.layoutSubtreeIfNeeded()
+        row.view.scrollToVisible(row.view.bounds.insetBy(dx: 0, dy: -6))
+        focusedErrorField = row.field
+        if focus, sheet?.isVisible == true { sheet?.makeFirstResponder(row.field) }
+    }
+    private func revealFirstError() {
+        guard step == .directory, directoryState == .loaded, let row = errorRows.first(where: { !$0.view.isHidden }) else { return }
+        reveal(row, focus: true)
     }
 
     // MARK: Control events
@@ -1030,6 +1127,7 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         else if field === ssoRegionBox { ssoRegionEdited = true }
         else if field === filterField { applyFilter() }
         validate()
+        if let row = pairRows.first(where: { $0.field === field }), errorRows.contains(where: { $0 === row }) { reveal(row, focus: false) }
     }
 
     @objc private func kindChanged(_ sender: NSButton) {
@@ -1077,6 +1175,19 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         urlField.stringValue = url
         var payload: [String: Any] = ["name": name, "startURL": url, "region": region]
         if let savedSignInID { payload["id"] = savedSignInID }
+        let begin: (AWSEditorSignIn?, String) -> Void = { [weak self] record, id in
+            guard let self else { return }
+            if record?.state == "signedIn" { self.show(.directory); self.loadDirectory(); return }
+            self.startSignIn(record?.start ?? ["ssoSession": name], target: .signIn(id), returnTo: .sso,
+                             failure: "AWS did not confirm the sign-in. Check the start URL and the SSO Region, then try again.",
+                             hint: "If this keeps happening, check the start URL and the SSO Region.",
+                             refused: "The sign-in “" + name + "” is saved, but signing in could not start. %@ Click Continue to sign in.") { [weak self] in
+                self?.show(.directory); self?.loadDirectory()
+            }
+        }
+        // Already saved with these values: only the sign-in is retried.
+        if let savedSignInID, let last = savedSignInValues, last == [name, url, region],
+           let record = AWSEditorSignIn.find(savedSignInID, in: host.catalog()) { begin(record, savedSignInID); return }
         setBusy(true)
         send("aws.signIn.save", payload, late: { [weak self] in self?.changedLate($0) }) { [weak self] result in
             guard let self else { return }
@@ -1089,13 +1200,8 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
             guard !id.isEmpty else {
                 self.fail("The sign-in was saved, but TerminalDB could not find it yet. Close this sheet and choose Sign In next to “" + name + "”."); return
             }
-            self.savedSignInID = id; self.directorySignInID = id
-            if record?.state == "signedIn" { self.show(.directory); self.loadDirectory(); return }
-            self.startSignIn(record?.start ?? ["ssoSession": name], target: .signIn(id), returnTo: .sso,
-                             failure: "AWS did not confirm the sign-in. Check the start URL and the SSO Region, then try again.",
-                             hint: "If this keeps happening, check the start URL and the SSO Region.") { [weak self] in
-                self?.show(.directory); self?.loadDirectory()
-            }
+            self.savedSignInID = id; self.directorySignInID = id; self.savedSignInValues = [name, url, region]
+            begin(record, id)
         }
     }
 
@@ -1129,14 +1235,16 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
     // MARK: Waiting for the browser
 
     private func beginWaiting(target: AWSSignInWait.Target, returnTo: Step, failure: String, hint: String = "", then: @escaping () -> Void) {
-        waitReturn = returnTo; waitFailure = failure; waitHint = hint; waitThen = then
+        waitReturn = returnTo; waitFailure = failure; waitHint = hint; waitThen = then; waitRefused = nil
         canceling = false; cancelFailed = false
         wait = AWSSignInWait(target: target, catalog: host.catalog(), now: now)
         show(.waiting)
     }
 
-    private func startSignIn(_ payload: [String: Any], target: AWSSignInWait.Target, returnTo: Step, failure: String, hint: String = "", then: @escaping () -> Void) {
+    private func startSignIn(_ payload: [String: Any], target: AWSSignInWait.Target, returnTo: Step, failure: String, hint: String = "",
+                             refused: String? = nil, then: @escaping () -> Void) {
         beginWaiting(target: target, returnTo: returnTo, failure: failure, hint: hint, then: then)
+        waitRefused = refused
         let sent = epoch
         host.send("aws.signIn.start", payload) { [weak self] result in
             guard let self else { return }
@@ -1146,8 +1254,10 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
                 if result["accepted"] as? Bool == true, let attempt { self.cancelLate(attempt) }
                 return
             }
-            if let error = result["error"] as? String { self.endWaiting(error: error); return }
-            guard result["accepted"] as? Bool == true else { self.endWaiting(error: "AWS sign-in could not start. Try again."); return }
+            // What was saved before this step stays saved: say so, and how to go on.
+            let refusal: (String) -> String = { [refused = self.waitRefused] reason in refused.map { String(format: $0, reason) } ?? reason }
+            if let error = result["error"] as? String { self.endWaiting(error: refusal(error)); return }
+            guard result["accepted"] as? Bool == true else { self.endWaiting(error: refusal("AWS did not accept the request.")); return }
             self.wait?.accepted(attempt: attempt, now: self.now)
             self.startWaitTimer()
         }
@@ -1287,7 +1397,6 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
                     row.check.state = kept.checked ? .on : .off; row.field.isHidden = !kept.checked
                 }
                 directoryList.addArrangedSubview(row.view)
-                row.view.widthAnchor.constraint(equalTo: directoryList.widthAnchor, constant: -16).isActive = true
                 pairRows.append(row)
             }
         }
@@ -1378,12 +1487,12 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         guard let row = pairRows.first(where: { $0.check === sender }), row.existing == nil else { return }
         row.field.isHidden = sender.state != .on
         serviceError = nil; notice = nil; applyFilter(); validate()
-        if sender.state == .on, sheet?.isVisible == true { sheet?.makeFirstResponder(row.field) }
+        if sender.state == .on { reveal(row, focus: true) }
     }
 
     private func setSelection(_ on: Bool) {
         for row in pairRows where row.existing == nil && visible(row) { row.check.state = on ? .on : .off; row.field.isHidden = !on }
-        serviceError = nil; notice = nil; applyFilter(); validate()
+        serviceError = nil; notice = nil; applyFilter(); validate(); revealFirstError()
     }
     @objc func loadAgainClicked(_ sender: Any?) { guard !busy else { return }; loadDirectory() }
     @objc func selectAllClicked(_ sender: Any?) { setSelection(true) }
@@ -1583,10 +1692,10 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         let shared = (catalog["sources"] as? [String] ?? []).contains(profileID)
         let title = names.count > 1 ? "Delete a profile for this account and role?" : "Delete the profile “" + first + "”?"
         let text = (names.count > 1 ? "More than one profile on this Mac uses this account and role. Choose the one to delete. " : "") +
-            "TerminalDB removes the profile’s section from the AWS configuration on this Mac and keeps a backup of the previous file. " +
+            "TerminalDB removes the profile’s section from the AWS configuration on this Mac and " + Self.backupPhrase + ". " +
             (shared ? "Sharing of this profile with your approved Macs stops. " : "If this profile is shared, sharing of it stops. ") +
             "Credentials already copied to other Macs or tools stay valid until AWS expires them. Other profiles and the sign-in are not changed."
-        alert(title, text, buttons: ["Delete Profile", "Cancel"], destructive: true, accessory: chooser) { [weak self] choice in
+        alert(title, text, buttons: ["Delete Profile", "Cancel"], destructive: true, accessory: backupAccessory(chooser)) { [weak self] choice in
             guard choice == 0 else { return }
             self?.sendDelete("aws.profile.delete", ["profileId": profileID, "name": chooser?.titleOfSelectedItem ?? first], failure: "The profile could not be deleted")
         }

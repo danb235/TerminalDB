@@ -278,19 +278,21 @@ public final class TDBAWSProfileEditorTests: NSObject {
             fixture.setSignIn(newID) { $0["state"] = "signedOut" }; editor.waitTick(); editor.waitTick()
             try check(editor.step == .sso && editor.message.stringValue.contains("did not confirm") && editor.urlField.stringValue == "https://acme.awsapps.com/start" && editor.signInNameField.stringValue == "acme" && editor.primary.isEnabled, "a failed sign-in explains itself and can be retried")
             editor.primaryClicked(nil)
-            try check(fixture.count("aws.signIn.save") == 3 && same(fixture.last("aws.signIn.save"), ["id": newID, "name": "acme", "startURL": "https://acme.awsapps.com/start", "region": "eu-west-1"]) && editor.step == .waiting, "a retry edits the saved sign-in and never adds a duplicate")
+            try check(fixture.count("aws.signIn.save") == 2 && fixture.count("aws.signIn.start") == 2 && editor.step == .waiting, "a retry with nothing changed only signs in again, without another save")
             // Cancel.
             let beforeCancel = fixture.count("aws.signIn.cancel")
             editor.cancelClicked(nil)
             try check(fixture.count("aws.signIn.cancel") == beforeCancel + 1 && same(fixture.last("aws.signIn.cancel"), ["signInAttempt": attempt]) && editor.step == .sso && editor.message.stringValue.hasPrefix("Sign-in canceled") && editor.sheet != nil, "Cancel ends exactly this attempt and returns to the form")
-            // Timeout.
+            // Timeout. A changed form edits the saved sign-in first and never adds a duplicate.
+            fixture.type(editor.ssoRegionBox, "eu-west-2")
             editor.primaryClicked(nil)
+            try check(fixture.count("aws.signIn.save") == 3 && same(fixture.last("aws.signIn.save"), ["id": newID, "name": "acme", "startURL": "https://acme.awsapps.com/start", "region": "eu-west-2"]) && editor.step == .waiting, "a retry after a change edits the saved sign-in by its id")
             fixture.now = fixture.now.addingTimeInterval(601); editor.waitTick()
             try check(editor.step == .sso && editor.message.stringValue.contains("10 minutes") && fixture.count("aws.signIn.cancel") == beforeCancel + 2, "a timeout stops the attempt and says so")
             // The service refuses to start.
             fixture.replies["aws.signIn.start"] = ["error": "Another AWS sign-in is running."]
             editor.primaryClicked(nil)
-            try check(editor.step == .sso && editor.message.stringValue == "Another AWS sign-in is running.", "a refused start is shown in the form")
+            try check(editor.step == .sso && editor.message.stringValue == "The sign-in “acme” is saved, but signing in could not start. Another AWS sign-in is running. Click Continue to sign in." && editor.primary.isEnabled && editor.primary.title == "Continue", "a refused start says the sign-in is saved and how to sign in from the sheet")
             // Cancelled before the service acknowledged the start.
             fixture.held = ["aws.sso.directory", "aws.signIn.start"]
             editor.primaryClicked(nil)
@@ -387,12 +389,18 @@ public final class TDBAWSProfileEditorTests: NSObject {
             try check(admin.isChecked && !admin.field.isHidden && editor.primary.title == "Add 1 Profile" && editor.primary.isEnabled && editor.profilesRegionBox.stringValue == "us-west-2", "checking a pair reveals its name and enables Add")
             try inspect(fixture, "directory-list")
             editor.sheet?.contentView?.layoutSubtreeIfNeeded()
-            try check((admin.field.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 100)).width ?? 10_000) <= admin.field.bounds.width && admin.field.bounds.width > 168 && admin.field.toolTip == admin.name, "the whole suggested profile name is visible in a field that takes the row's free width")
-            try check(abs(admin.field.convert(admin.field.bounds, to: admin.view).maxX - admin.view.bounds.maxX) < 1 && admin.field.cell?.lineBreakMode == .byTruncatingMiddle && admin.field.cell?.isScrollable == false, "an idle name field ends at the row edge and shortens with an ellipsis")
-            _ = admin.field.becomeFirstResponder()
-            try check(admin.field.cell?.isScrollable == true, "a name field scrolls while it is edited")
-            admin.field.textDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: { let text = NSTextView(); text.string = admin.field.stringValue; return text }(), userInfo: ["NSTextMovement": NSTextMovement.other.rawValue]))
-            try check(admin.field.cell?.isScrollable == false && admin.field.cell?.lineBreakMode == .byTruncatingMiddle, "a name field shows an ellipsis again after editing")
+            guard let listScroll = admin.view.enclosingScrollView, let listDocument = listScroll.documentView else { return false }
+            func column(_ row: AWSEditorPairRow) -> CGFloat { row.field.convert(row.field.bounds, to: listDocument).minX }
+            readOnly.check.state = .on; editor.pairToggled(readOnly.check); editor.sheet?.contentView?.layoutSubtreeIfNeeded()
+            try check(abs(column(admin) - column(readOnly)) < 0.5 && abs(column(admin) - column(existingRow)) < 2.5 && abs(admin.field.bounds.width - AWSEditorPairRow.nameWidth) < 0.5, "name fields share one column whatever the role's length")
+            try check(admin.field.cell?.wraps == true && admin.field.cell?.isScrollable == false && admin.field.wrappedHeight <= admin.field.bounds.height + 0.5 && admin.field.toolTip == admin.name, "the suggested name is shown whole")
+            let oneLine = admin.field.bounds.height
+            fixture.type(admin.field, "fixture-staging-operator-with-a-deliberately-long-name-of-59-ch")
+            _ = admin.field.becomeFirstResponder(); editor.sheet?.contentView?.layoutSubtreeIfNeeded()
+            try check(admin.field.bounds.height > oneLine + 8 && admin.field.wrappedHeight <= admin.field.bounds.height + 0.5 && admin.field.cell?.isScrollable == false && admin.field.toolTip == admin.name && editor.primary.isEnabled, "a long name wraps onto another line in its field in every focus state, never clipped")
+            try inspect(fixture, "directory-long-name")
+            fixture.type(admin.field, "acme-prod-administrator-access")
+            readOnly.check.state = .off; editor.pairToggled(readOnly.check)
             readOnly.check.performClick(nil); fixture.type(readOnly.field, "acme-prod-administrator-access")
             try check(!editor.primary.isEnabled && editor.message.stringValue.contains("More than one selected profile"), "two selected profiles cannot share a name")
             fixture.type(readOnly.field, "production")
@@ -720,7 +728,7 @@ public final class TDBAWSProfileEditorTests: NSObject {
             try check(editor.pairRows.count == 4 && longRows.count == 3 && longRows.allSatisfy { $0.name.count <= 64 && Logic.nameProblem($0.name, noun: "profile", taken: [long64]) == nil }, "default names for long accounts and roles stay valid")
             editor.selectAll.performClick(nil)
             if let row = longRows.first(where: { $0.role == longRole }) { fixture.type(row.field, String(long64.dropLast(2)) + "-3") }
-            try check(editor.primary.isEnabled && longRows.allSatisfy { $0.field.toolTip == $0.name } && editor.pairRows.allSatisfy { $0.field.bounds.width >= 168 }, "long names are accepted, kept whole in tooltips, and their fields keep a usable width")
+            try check(editor.primary.isEnabled && longRows.allSatisfy { $0.field.toolTip == $0.name } && editor.pairRows.allSatisfy { abs($0.field.bounds.width - AWSEditorPairRow.nameWidth) < 4.5 }, "long names are accepted, kept whole in tooltips, and their fields keep a usable width")
             try inspect(fixture, "long-directory")
             fixture.replies["aws.sso.directory"] = ["error": "Sign in to list your accounts and roles.", "code": "signInRequired"]
             editor.loadAgainClicked(nil)
@@ -735,6 +743,59 @@ public final class TDBAWSProfileEditorTests: NSObject {
             editor.rolePopup.selectItem(withTitle: "ReadOnlyAccess"); editor.roleChosen(nil)
             fixture.type(editor.profileNameField, "bad name")
             try inspect(fixture, "long-edit-profile")
+            editor.close()
+
+            // A name with a problem below the fold is brought into view.
+            fixture = AWSProfileEditorFixture(catalog: base); editor = fixture.editor
+            fixture.replies["aws.sso.directory"] = directoryReply
+            editor.addProfiles(signInID: sessionID); editor.sheet?.contentView?.layoutSubtreeIfNeeded()
+            guard let lastRow = editor.pairRows.last, let scroller = lastRow.view.enclosingScrollView else { return false }
+            func onScreen(_ row: AWSEditorPairRow) -> Bool { scroller.documentVisibleRect.insetBy(dx: -1, dy: -1).contains(row.view.frame) }
+            try check(!onScreen(lastRow), "the fixture's last row starts below the fold")
+            lastRow.check.state = .on; editor.pairToggled(lastRow.check)
+            try check(onScreen(lastRow), "a checked row's name field is scrolled into view")
+            scroller.contentView.scroll(to: .zero)
+            fixture.type(lastRow.field, "bad name")
+            try check(onScreen(lastRow) && editor.focusedErrorField === lastRow.field && !editor.message.isHidden, "typing a name with a problem keeps its row on screen when the message appears")
+            scroller.contentView.scroll(to: .zero)
+            editor.selectAllClicked(nil)
+            try check(onScreen(lastRow) && editor.focusedErrorField === lastRow.field, "an action on many rows goes to the first name with a problem")
+            fixture.type(lastRow.field, "team-five-reader"); scroller.contentView.scroll(to: .zero)
+            fixture.replies["aws.profile.add"] = ["error": "A profile could not be written."]
+            let top = scroller.contentView.bounds.origin
+            editor.primaryClicked(nil)
+            try check(scroller.contentView.bounds.origin == top && editor.focusedErrorField == nil, "a message without a named problem leaves the list where it was")
+            editor.close()
+
+            // Counts read correctly in the singular.
+            fixture = AWSProfileEditorFixture(catalog: base); editor = fixture.editor
+            fixture.setSignIn(sessionID) { $0["profileIds"] = [engineering.id] }
+            fixture.alertChoice = 1
+            editor.deleteSignIn(signInID: sessionID)
+            try check(fixture.alerts.last?.title == "Remove the sign-in “workspace-sso” and its 1 profile?" && fixture.alerts.last?.buttons.first == "Remove Sign-In and 1 Profile" && fixture.alerts.last?.text.contains("this sign-in and the 1 profile that uses it from") == true && fixture.alerts.last?.text.contains("Sharing of this profile") == true, "one profile reads in the singular")
+            fixture.setSignIn(sessionID) { $0["profileIds"] = [engineering.id, production.id].sorted() }
+            editor.deleteSignIn(signInID: sessionID)
+            try check(fixture.alerts.last?.text.contains("the 2 profiles that use it from") == true, "two profiles read in the plural")
+            // Every removal says where the backup is, and can show it when the folder is known.
+            editor.deleteSignIn(signInID: emptySessionID); editor.deleteProfile(profileID: engineering.id)
+            try check(fixture.alerts.suffix(3).allSatisfy { $0.text.contains("keeps a backup of the previous file in TerminalDB’s private AWS backups") && $0.accessory == nil } && fixture.sent.isEmpty, "removals say where the backup is kept")
+            fixture.catalog[AWSProfileEditor.backupDirectoryKey] = "/private/fixture/TerminalDB/aws/backups"
+            var revealed: [URL] = []
+            editor.revealForTesting = { revealed.append($0) }
+            editor.deleteProfile(profileID: engineering.id)
+            guard let revealButton = (fixture.alerts.last?.accessory).flatMap({ allSubviews($0).compactMap { $0 as? NSButton }.first }) else { return false }
+            revealButton.performClick(nil)
+            try check(revealButton.title == "Show Backups in Finder" && revealed.map(\.path) == ["/private/fixture/TerminalDB/aws/backups"], "a known backups folder can be shown in Finder")
+
+            // Another profile of the sign-in already has the chosen account and role.
+            fixture = AWSProfileEditorFixture(catalog: base); editor = fixture.editor
+            fixture.setSignIn(sessionID) { $0["state"] = "signedOut" }
+            editor.editProfile(profileID: engineering.id)
+            fixture.type(editor.accountField, "222222222222")
+            try check(!editor.sharingWarning.isHidden && editor.sharingWarning.stringValue == "The profile “production” already uses this account and role. You can still save: both profiles will then give the same access." && editor.primary.isEnabled, "a duplicate account and role is named, and saving stays possible")
+            try inspect(fixture, "edit-profile-duplicate")
+            fixture.type(editor.accountField, "111111111111")
+            try check(editor.sharingWarning.isHidden, "the duplicate warning clears with the change")
             editor.close()
 
             print("AWS profile editor checks passed: \(checks)")
