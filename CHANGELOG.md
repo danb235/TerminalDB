@@ -17,13 +17,15 @@ and TerminalDB uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and several read `AWS · Sign in · 2`.
 - Click **AWS** in the footer for a popover with one row per sign-in, each
   with **Sign In**, **Reauthenticate** or **Cancel**, and **Manage AWS
-  Profiles…** to open Accounts. It can be used from the keyboard.
+  Profiles…** to open Accounts. It can be used from the keyboard. Sign-ins
+  that need you are listed first, then one in progress, then those in their
+  last hour, then the rest by time left.
 - Open the same popover with **AWS Sign-Ins…** in the TerminalDB menu, or
   Control Command A.
 - Sign in to every AWS sign-in that needs it, one browser sign-in at a time,
   with **Sign In to All** in the popover and in Accounts, or **Sign In to All
-  AWS Sign-Ins** in the TerminalDB menu. **Cancel** on the running sign-in
-  stops the rest.
+  AWS Sign-Ins** in the TerminalDB menu. The sign-ins run in the order the
+  popover lists them. **Cancel** on the running sign-in stops the rest.
 - Remind you with a notification about 15 minutes before an AWS sign-in on
   this Mac ends, with a button that renews that sign-in. Reminders are on by
   default, macOS asks for notification permission first, and **Remind Me
@@ -38,6 +40,12 @@ and TerminalDB uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `~/.aws/config` on this Mac atomically, with a private backup, and keep your
   comments and unknown settings. An edit that stops sharing a profile warns
   you first.
+- Say in the **Remove Sign-In…** and **Delete Profile…** confirmations that a
+  backup of the previous file is kept in TerminalDB's private AWS backups,
+  and open that folder with **Show Backups in Finder** on This Mac. The
+  folder's location is never sent to another Mac.
+- Tell you in **Edit…** when another profile already uses the account and
+  role you chose. You can still save, and both profiles give the same access.
 - Check AWS access automatically after each sign-in and about hourly while
   signed in. Checks never share a profile or open a browser.
 - Estimate when an AWS console sign-in ends, 12 hours after sign-in by
@@ -78,7 +86,14 @@ and TerminalDB uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   at the right, and a profile with something to do takes a second line. A
   profile shared from this Mac carries a small marker.
 - List two profile names that use the same account and role as separate rows,
-  each with its own **Edit…** and **Delete Profile…**.
+  each with its own **Edit…** and **Delete Profile…**, which act on exactly
+  that row's name.
+- Show a message under the AWS list only for a failure, something you must
+  do, or a sign-in attempt that did not sign in. Progress and success are
+  shown on the sign-in itself.
+- Place the **Choose Macs** row below the sign-ins and **Other profiles**.
+- Line up role names and profile names in two columns when adding profiles,
+  and wrap a long profile name so all of it stays visible.
 - Write the reason beside **Add…** when the AWS configuration cannot be
   changed, for example when its folder is read-only, instead of only in a
   tooltip.
@@ -110,6 +125,10 @@ and TerminalDB uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- When a new AWS sign-in is saved but signing in cannot start, say so, and
+  let **Continue** start the sign-in without saving it again.
+- Carry out an AWS profile or sign-in removal that you confirm while another
+  AWS change is finishing, instead of asking you to try again.
 - Show the AWS SSO session header, with its visible **Sign In** button and end
   time. Since 0.6.12 it never appeared, because the session data was dropped
   before it reached the Accounts pane.

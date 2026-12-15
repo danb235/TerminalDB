@@ -44,11 +44,25 @@ Click **AWS** to open the sign-ins popover above it. You can also choose
 - **Remind Me Before Sign-Ins End**. See [Reminders](#reminders).
 - **Manage AWS Profiles…**, which opens **Accounts → AWS**.
 
+The rows are ordered by what needs you, not by the order in your
+configuration:
+
+1. Sign-ins that need a sign-in: signed out, ended, or with an unknown state.
+2. A sign-in whose browser sign-in is in progress.
+3. Sign-ins in their last hour, the one that ends soonest first.
+4. The other signed-in sign-ins, the one with the least time left first. A
+   sign-in with no known end time comes after those with one.
+5. Sign-ins that were never signed in on this Mac, under **Not signed in**.
+   When no other sign-in exists, they are listed at the top without that
+   heading.
+
+Rows that are equal in this order are sorted by name.
+
 When the popover opens, the keyboard focus is on the first sign-in that needs
-a sign-in, so pressing Return starts it. Tab and the arrow keys move between
-the buttons, Return and Space press the focused one, and Escape closes the
-popover. Sign-ins that were never signed in on this Mac come last, under
-**Not signed in**.
+a sign-in, which is the first row, so pressing Return starts it. When none
+needs a sign-in, the focus is on the first sign-in that is about to end. Tab
+and the arrow keys move between the buttons, Return and Space press the
+focused one, and Escape closes the popover.
 
 For a tab that runs on another Mac the popover shows the states only. It has
 no sign-in buttons, no **Sign In to All** and no reminder setting, and it says
@@ -66,8 +80,9 @@ tooltip.
 
 When several sign-ins need you, one action signs in to each of them in turn.
 Only one browser sign-in runs at a time, and the next starts when the
-previous one is over, whether it succeeded or failed. **Cancel** on the
-running sign-in stops the rest.
+previous one is over, whether it succeeded or failed. From the popover and
+the app menu, the sign-ins run in the order the popover lists them.
+**Cancel** on the running sign-in stops the rest.
 
 - In the popover, choose **Sign In to All (2)**. Sign-ins that are waiting
   for their turn read "Waiting to sign in…".
@@ -241,7 +256,15 @@ followed by the providing Mac's name, next to its account and role.
 Every profile name in your configuration has its own row, including two names
 that use the same account and role. Their status and sharing are the same,
 because they are the same access, and each name's tooltip names the other.
-**Edit…** and **Delete Profile…** act on the name of the row you chose.
+**Edit…** and **Delete Profile…** act on exactly the name of the row you
+chose, without asking which name you mean.
+
+Under the list, the panel shows a message only when there is something the
+sign-in headers do not already say: a failure, something you must do, or a
+sign-in attempt that ended without signing in. For example, "AWS sign-in did
+not finish. Try Sign In again." Progress and success are not repeated there,
+because the sign-in's own header shows them. A reauthentication that left the
+earlier session in place also counts as an attempt that did not sign in.
 
 Common status lines:
 
@@ -304,6 +327,9 @@ Sharing is a choice per profile and per Mac.
 - Choose which paired Macs take part on the **Sharing** page. Open it with
   **Sharing…** at the bottom of **Accounts → AWS**, and use the **Profiles**
   back button at its top to return. Approval is required on both Macs.
+- When you share a profile before choosing any Mac, a row below the sign-ins
+  and **Other profiles** reads "Choose which Macs receive the profiles you
+  share." with a **Choose Macs** button, which opens the **Sharing** page.
 
 Signing in, reauthenticating, and access checks never start sharing a
 profile. Profiles that are already shared renew their access after a browser
@@ -343,12 +369,18 @@ setup.
    sign-in in your browser. If AWS refuses the sign-in at once, the sheet says
    why within a few seconds and returns to the form with what you typed.
    **Cancel** stops the sign-in. If the sign-in could not be cancelled, the
-   sheet offers **Try to Cancel Again** and **Stop Waiting**.
+   sheet offers **Try to Cancel Again** and **Stop Waiting**. If the sign-in
+   was saved but signing in could not start, the sheet says that the sign-in
+   is saved and why signing in did not start. **Continue** then only starts
+   the sign-in. It does not save the sign-in a second time.
 4. TerminalDB loads the accounts and roles you can use from AWS and lists
    them. Select the ones you want. Each selected role becomes a profile, with
-   a suggested name you can change. For a long list, use the filter,
-   **Select All** and **Select None**. Optionally set a default Region for
-   the added profiles.
+   a suggested name you can change. Under each account, the roles are in one
+   column and the profile names in a second, so every name starts at the same
+   left edge. A long profile name wraps onto more lines, so the whole name
+   stays visible. A long role name is shortened in its middle, with the full
+   name in its tooltip. For a long list, use the filter, **Select All** and
+   **Select None**. Optionally set a default Region for the added profiles.
 5. Choose **Add Profiles**. Choose **Not Now** to keep the sign-in and add
    profiles later.
 
@@ -375,14 +407,28 @@ succeeds. If you cancel, nothing is added.
   out, because the old session does not belong to the new portal. Sign in
   again afterward.
 - **Remove Sign-In…** removes an SSO sign-in together with the profiles that
-  use it. The confirmation lists those profiles.
+  use it. The confirmation lists those profiles and says that a backup of the
+  previous file is kept.
 - **Edit…** (profile actions menu) changes a profile's name and Region. For
   an SSO profile it also changes the account and role, chosen from a list when
   you are signed in or typed. A console sign-in profile takes its account from
   the sign-in, so only its name and Region can be edited. A profile that uses
-  access received from another Mac is edited on the Mac that shares it.
+  access received from another Mac is edited on the Mac that shares it. When
+  you choose an account and role that another profile of the same sign-in
+  already uses, the sheet tells you which profile that is. You can still
+  save, and both profiles then give the same access.
 - **Delete Profile…** removes one profile after a confirmation. Other
   profiles and the sign-in are not changed.
+
+**Edit…** and **Delete Profile…** on a row act on that row's profile name,
+also when a second name uses the same account and role. If that name is no
+longer in the configuration, TerminalDB says so and changes nothing.
+
+The confirmations for **Remove Sign-In…** and **Delete Profile…** say that
+TerminalDB keeps a backup of the previous file in its private AWS backups. On
+This Mac they also offer **Show Backups in Finder**, which opens that folder.
+A removal you confirm while TerminalDB is busy with another AWS change is
+carried out when that change is done. You are told only if it fails.
 
 Some edits stop sharing, and the sheet warns you before you save:
 
@@ -402,7 +448,9 @@ expires them.
   supported. TerminalDB replaces the file the link leads to, in that file's
   own folder, so the link stays a link.
 - A private backup of the previous file is kept before each change.
-  TerminalDB keeps the backups of the most recent 20 edits.
+  TerminalDB keeps the backups of the most recent 20 edits. **Show Backups
+  in Finder** in a removal confirmation opens the folder. Its location is
+  used only by this Mac's own windows and is never sent to another Mac.
 - Comments, unknown settings and unrelated sections are preserved exactly.
 - Changes are refused while a browser sign-in is in progress.
 
