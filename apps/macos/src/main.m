@@ -7165,7 +7165,8 @@ static BOOL TerminalDBReapShell(pid_t pid) {
         NSArray *cases = @[@[@"claude-accounts-960x632", [NSValue valueWithSize:marketing], @NO],
                            @[@"claude-accounts-minimum", [NSValue valueWithSize:smallest], @NO],
                            @[@"claude-accounts-minimum-details", [NSValue valueWithSize:smallest], @YES],
-                           @[@"claude-accounts-wide", [NSValue valueWithSize:NSMakeSize(659, smallest.height)], @YES]];
+                           @[@"claude-accounts-wide", [NSValue valueWithSize:NSMakeSize(659, smallest.height)], @YES],
+                           @[@"claude-accounts-narrow", [NSValue valueWithSize:NSMakeSize(360, marketing.height)], @YES]];
         for (NSArray *item in cases) {
             NSSize size = [item[1] sizeValue];
             if ([item[2] boolValue]) for (ClaudeProfile *profile in pinnedProfiles) {
@@ -7194,6 +7195,23 @@ static BOOL TerminalDBReapShell(pid_t pid) {
                 whole &= NSContainsRect(pane, frame) && NSContainsRect(footerFrame, frame) &&
                     !NSIntersectsRect(body, frame) && NSHeight(frame) >= 20 &&
                     NSWidth(frame) >= button.fittingSize.width - 1;
+            }
+            // One line whenever the three buttons fit, Sharing… at the far
+            // edge. Two lines only in a pane too narrow for them.
+            CGFloat needed = 32 + 24;
+            for (NSButton *button in pinnedButtons) needed += button.fittingSize.width;
+            needed += 12;
+            BOOL fits = needed <= size.width;
+            NSButton *firstButton = pinnedButtons.firstObject, *lastButton = pinnedButtons.lastObject;
+            NSRect first = [firstButton.superview convertRect:[firstButton alignmentRectForFrame:firstButton.frame] toView:surface];
+            NSRect last = [lastButton.superview convertRect:[lastButton alignmentRectForFrame:lastButton.frame] toView:surface];
+            BOOL oneLine = fabs(NSMidY(first) - NSMidY(last)) < 1 && NSHeight(footerFrame) <= NSHeight(firstButton.frame) + 24 + 1 &&
+                fabs(NSMaxX(last) - (size.width - 16)) < 1 && fabs(NSMinX(first) - 16) < 1;
+            BOOL wrapped = NSMinY(last) >= NSMaxY(first) && fabs(NSMinX(last) - 16) < 1;
+            if ((fits && !oneLine) || (!fits && !wrapped) || (size.width >= 519 && !oneLine)) {
+                fprintf(stderr, "FAIL Claude page action row is one line when its buttons fit, at %.0f x %.0f (%s): fits=%d oneLine=%d wrapped=%d footer=%.0f first=%s last=%s\n",
+                        size.width, size.height, [item[0] UTF8String], fits, oneLine, wrapped, NSHeight(footerFrame), NSStringFromRect(first).UTF8String, NSStringFromRect(last).UTF8String);
+                failures++;
             }
             BOOL scrolls = NSHeight(page.frame) <= surface.body.contentSize.height + 0.5 ||
                 (surface.body.hasVerticalScroller && surface.body.documentView == page && !surface.footerEdge.hidden);

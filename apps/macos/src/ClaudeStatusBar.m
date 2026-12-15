@@ -1187,8 +1187,6 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
     self.usageDashboardViewportWidth = NSWidth(document.bounds);
     self.usageColumnWidth.constant = columnWidth;
     self.usageColumnTop.constant = self.embeddedAccountsView ? 12 : 24;
-    self.usageFooter.orientation = columnWidth < 520 ? NSUserInterfaceLayoutOrientationVertical : NSUserInterfaceLayoutOrientationHorizontal;
-    self.usageFooter.alignment = columnWidth < 520 ? NSLayoutAttributeLeading : NSLayoutAttributeCenterY;
     NSArray<ClaudeProfile *> *profiles = self.profileManager.profiles;
     NSString *count = [NSString stringWithFormat:@"%lu %@ available", (unsigned long)profiles.count, profiles.count == 1 ? @"account" : @"accounts"];
     self.usageHeading.hidden = self.embeddedAccountsView || self.usagePanelDismissHandler != nil;
@@ -1198,6 +1196,24 @@ static NSTextField *ClaudeAccountLabel(CGFloat size, NSFontWeight weight, NSColo
         : [NSString stringWithFormat:@"For this tab on %@ · %@", self.accountWorkstationName ?: @"This Mac", count];
     self.usageCount.hidden = YES;
     self.usageEmpty.hidden = profiles.count > 0;
+    // The action row stays on one line whenever its buttons fit the column,
+    // with the trailing group at the far edge. It wraps only when they do not.
+    // Measured after the titles and hidden states above are settled, and for
+    // the longer of the two Refresh titles so a refresh does not rewrap it.
+    NSString *refreshTitle = self.usageRefreshButton.title;
+    CGFloat leadingWidth = 0;
+    for (NSString *title in @[@"Refresh Usage", @"Refreshing…"]) {
+        self.usageRefreshButton.title = title;
+        leadingWidth = MAX(leadingWidth, self.usageFooterLeading.fittingSize.width);
+    }
+    self.usageRefreshButton.title = refreshTitle;
+    BOOL footerWraps = leadingWidth + self.usageFooter.spacing + self.usageFooterTrailing.fittingSize.width > columnWidth + 0.5;
+    self.usageFooter.orientation = footerWraps ? NSUserInterfaceLayoutOrientationVertical : NSUserInterfaceLayoutOrientationHorizontal;
+    self.usageFooter.alignment = footerWraps ? NSLayoutAttributeLeading : NSLayoutAttributeCenterY;
+    // On one line the two groups sit at the two edges of the column.
+    self.usageFooter.distribution = footerWraps ? NSStackViewDistributionFill : NSStackViewDistributionEqualSpacing;
+    for (NSView *group in @[self.usageFooterLeading, self.usageFooterTrailing])
+        [group setContentHuggingPriority:NSLayoutPriorityDefaultHigh forOrientation:NSLayoutConstraintOrientationHorizontal];
     self.usageProgress.hidden = !self.usageDashboardRefreshInFlight;
     self.usageProgress.stringValue = self.usageDashboardRefreshCompletedCount == 0
         ? [NSString stringWithFormat:@"Checking %lu profiles…", (unsigned long)self.usageDashboardRefreshTotalCount]
