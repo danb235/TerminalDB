@@ -398,7 +398,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
                         let a = rect(action)
                         try check(s.maxX <= a.minX - 8 && a.maxX <= m.minX - 4 && abs(a.midY - s.midY) < 3 && a.minY >= r.minY && a.maxY <= n.minY + 2, "the button sits beside the message at width \(width)")
                         try check(column.map { abs($0 - a.maxX) < 1 } ?? true, "row buttons share the headers' column at width \(width)")
-                        try check(action.fittingSize.width <= a.width + 1, "the row button title fits at width \(width): " + action.title)
+                        try check(action.intrinsicContentSize.width <= a.width + 1, "the row button title fits at width \(width): " + action.title)
                         column = a.maxX
                     } else {
                         try check(abs(s.maxX - (m.minX - 8)) < 3, "a message without a button runs to the actions menu at width \(width)")
@@ -439,7 +439,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
                         let actionRect = rect(action)
                         try check(nameRect.maxX <= actionRect.minX - 8 && identityRect.maxX <= actionRect.minX - 8 && stateRect.maxX <= actionRect.minX - 8 && actionRect.maxX <= moreRect.minX - 4, "action column geometry at width \(width)")
                         try check(columnX.map { abs($0 - actionRect.maxX) < 1 } ?? true, "actions align at width \(width)")
-                        try check(action.fittingSize.width <= actionRect.width + 1, "the button title fits at width \(width): " + action.title + " needs \(action.fittingSize.width) intrinsic \(action.intrinsicContentSize.width) has \(actionRect.width) frame \(action.frame.width) insets \(action.alignmentRectInsets.left + action.alignmentRectInsets.right) size \(action.controlSize.rawValue) font \(action.font?.pointSize ?? 0)")
+                        try check(action.intrinsicContentSize.width <= actionRect.width + 1, "the button title fits at width \(width): " + action.title + " needs \(action.fittingSize.width) intrinsic \(action.intrinsicContentSize.width) has \(actionRect.width) frame \(action.frame.width) insets \(action.alignmentRectInsets.left + action.alignmentRectInsets.right) size \(action.controlSize.rawValue) font \(action.font?.pointSize ?? 0)")
                         try check(abs(actionRect.midY - (rowRect.maxY - 37)) < 2, "buttons sit at the same height in headers and rows at width \(width)")
                         columnX = actionRect.maxX
                     } else if !more.isHidden {
@@ -1310,7 +1310,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
                     if let primary = descendant(row, session ? "aws-session-primary" : "aws-profile-primary") as? NSButton {
                         let a = rect(primary)
                         try check(n.maxX <= a.minX - 8 && d.maxX <= a.minX - 8 && a.maxX <= m.minX - 4, "embedded action column at width \(width)")
-                        try check(primary.fittingSize.width <= a.width + 1, "embedded button titles fit at width \(width)")
+                        try check(primary.intrinsicContentSize.width <= a.width + 1, "embedded button titles fit at width \(width)")
                         try check(columnX.map { abs($0 - a.maxX) < 1 } ?? true, "embedded actions align at width \(width)")
                         columnX = a.maxX
                     }
