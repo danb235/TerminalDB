@@ -29,6 +29,14 @@ NS_ASSUME_NONNULL_BEGIN
 
 @end
 
+// Tests set this above 1 to stand in for a system whose font is wider, as on
+// earlier versions of macOS. Account page buttons draw their text larger by
+// that factor, and nothing may truncate.
+FOUNDATION_EXPORT CGFloat ClaudeAccountTextScaleForTesting;
+// The width of the two button columns in an account row: the widest title a
+// column can show, measured in the system's font, and never under 96.
+FOUNDATION_EXPORT CGFloat ClaudeAccountActionWidth(void);
+
 @interface ClaudeStatusBar : NSView
 
 @property(nonatomic, weak, nullable) id<ClaudeStatusBarDelegate> delegate;

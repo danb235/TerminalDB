@@ -7245,6 +7245,54 @@ static BOOL TerminalDBReapShell(pid_t pid) {
                     writeToFile:[snapshots stringByAppendingPathComponent:[item[0] stringByAppendingString:@".png"]] atomically:YES];
             }
         }
+        // A system with a wider font (earlier versions of macOS) must not
+        // truncate any button on the page: widths come from the titles.
+        // Checked about 8 percent wider, and again far wider than any system
+        // font, where a column sized for one font would fail.
+        for (NSNumber *wider in @[@1.08, @1.3]) {
+            ClaudeAccountTextScaleForTesting = wider.doubleValue;
+            ClaudeStatusBar *wideBar = [[ClaudeStatusBar alloc] initWithFrame:NSMakeRect(0, 0, 900, 28)
+                claudeExecutable:nil profileManager:pinnedManager selectedProfile:pinnedProfiles.firstObject theme:theme];
+            wideBar.peerMode = YES;
+            [wideBar applyPeerState:@{@"accountId": pinnedProfiles.firstObject.identifier,
+                @"usageState": @{@"entries": pinnedEntries, @"loggedIn": @YES, @"known": @YES, @"label": @"Usage  7d 46%"}}];
+            NSMutableArray<NSString *> *truncated = [NSMutableArray array];
+            __block void (^visit)(NSView *, NSString *) = nil;
+            void (^visitButtons)(NSView *, NSString *) = ^(NSView *view, NSString *place) {
+                if ([view isKindOfClass:NSButton.class] && !view.hiddenOrHasHiddenAncestor && ((NSButton *)view).title.length > 0) {
+                    NSButton *button = (NSButton *)view;
+                    if (button.fittingSize.width > NSWidth(button.frame) + 0.5) {
+                        [truncated addObject:[NSString stringWithFormat:@"%@ at %@ needs %.0f, has %.0f", button.title, place, button.fittingSize.width, NSWidth(button.frame)]];
+                    }
+                }
+                for (NSView *subview in view.subviews) visit(subview, place);
+            };
+            visit = visitButtons;
+            TerminalAccountsSurface *wideSurface = [[TerminalAccountsSurface alloc] initWithFrame:NSMakeRect(0, 0, marketing.width, marketing.height)];
+            NSView *widePage = [wideBar prepareEmbeddedAccountsView];
+            [wideSurface showProviderView:widePage documentSized:YES footer:wideBar.embeddedAccountsFooter];
+            for (int expanded = 0; expanded < 2; expanded++) {
+                if (expanded) for (NSView *row in [[wideBar valueForKey:@"usageRows"] arrangedSubviews]) [(NSButton *)[row valueForKey:@"details"] performClick:nil];
+                for (int pass = 0; pass < 3; pass++) {
+                    [wideSurface layoutSubtreeIfNeeded]; [wideBar prepareEmbeddedAccountsView];
+                    wideSurface.needsLayout = YES; [wideSurface layoutSubtreeIfNeeded];
+                }
+                visit(wideSurface, expanded ? @"the 960 x 632 pane with details" : @"the 960 x 632 pane");
+            }
+            [wideSurface showProviderView:[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 10, 10)] documentSized:NO];
+            for (NSNumber *width in @[@600, @640]) {
+                NSView *standalonePage = [wideBar prepareUsagePanel];
+                [standalonePage setFrameSize:NSMakeSize(width.doubleValue, 620)];
+                [wideBar prepareUsagePanel]; [standalonePage layoutSubtreeIfNeeded];
+                visit(standalonePage, [NSString stringWithFormat:@"width %@", width]);
+            }
+            visit = nil;
+            ClaudeAccountTextScaleForTesting = 1.0;
+            if (truncated.count > 0 || ClaudeAccountActionWidth() < 96) {
+                fprintf(stderr, "FAIL with a wider font a Claude page button title does not fit: %s\n", [truncated componentsJoinedByString:@"; "].UTF8String);
+                failures++;
+            }
+        }
         // Another page takes the row away, and the standalone page keeps it
         // as the last line of its own column.
         NSView *other = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 500, 300)];
@@ -8372,6 +8420,9 @@ int main(void) {
         // The Swift module keeps its preferences where the app does: the
         // shared domain, or this run's own in QA and self-test modes.
         [TDBSharedPreferences use:TerminalDBPreferences()];
+        // A QA or self-test run clears what earlier such runs left behind.
+        // The installed app does nothing here.
+        [TDBSharedPreferences removeStaleTestFiles];
         int sharedLaunch = [TDBSharedAccounts runLauncherIfRequested];
         if (sharedLaunch >= 0) return sharedLaunch;
         int awsLaunch = [TDBSharedAWS runLauncherIfRequested];

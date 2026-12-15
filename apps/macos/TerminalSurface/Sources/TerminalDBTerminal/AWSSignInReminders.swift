@@ -388,9 +388,11 @@ public final class TDBAWSSignInRemindersTests: NSObject {
         try check(result.notified == ["id-recent": now - 3600], "old delivery records are dropped")
 
         // The shared object in recording mode: what QA fixture mode does.
-        let suite = "TDBAWSSignInRemindersTests.\(UUID().uuidString)"
-        guard let defaults = UserDefaults(suiteName: suite) else { throw Failure(message: "test defaults") }
-        defer { defaults.removePersistentDomain(forName: suite) }
+        // Kept under the temporary directory and removed afterwards, so the
+        // test leaves no file in the home folder's Preferences.
+        guard let suite = TDBSharedPreferences.throwaway("reminders") else { throw Failure(message: "test defaults") }
+        let defaults = suite.defaults
+        defer { suite.remove() }
         let reminders = TDBAWSSignInReminders()
         var time = now
         var clicks: [(String, Bool)] = []

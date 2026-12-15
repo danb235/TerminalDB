@@ -121,14 +121,13 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
     private let signInAllBar = NSStackView()
     private let signInAllText = NSTextField(labelWithString: "")
     private let signInAllButton = NSButton(title: "Sign In to All", target: nil, action: nil)
-    private var chainRemaining: [String] = []
-    private var chainCurrent: String?
-    private var chainTotal = 0
-    private var chainSawActive = false
-    private var chainStarted = false
-    private var chainFailed = false
-    private var chainStartedAt = Date()
-    private var chainGrace: TimeInterval = 20
+    // The one Sign In to All run for this Mac. The footer popover and the
+    // app menu start the same run, so the page shows it whoever started it.
+    private var chain = TDBAWSSignInChain.shared {
+        didSet { rowsSignature = ""; if isViewLoadedForChain { render() } }
+    }
+    private var isViewLoadedForChain = false
+    private var lastSnapshot: [String: Any] = [:]
     private let subtitle = NSTextField(wrappingLabelWithString: "")
     private let tabs = NSSegmentedControl(labels: ["Profiles", "Sharing"], trackingMode: .selectOne, target: nil, action: nil)
     private let cancel = NSButton(title: "Cancel Sign-In", target: nil, action: nil)
@@ -380,10 +379,15 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
                 for field in [title, identity, state] {
                     try check(field.maximumNumberOfLines == 1 && field.lineBreakMode != .byWordWrapping && field.lineBreakMode != .byClipping && field.toolTip?.isEmpty == false, "profile text stays on one line, with its full text in a tooltip, at width \(width)")
                 }
-                try check(title.font?.pointSize == 13 && identity.font?.pointSize == 12 && state.font?.pointSize == 12 && identity.lineBreakMode == .byTruncatingMiddle && title.lineBreakMode == .byTruncatingTail, "profile rows use one style")
+                try check(title.font?.pointSize == 13 && identity.font?.pointSize == 12 && state.font?.pointSize == 12 && identity.lineBreakMode == .byTruncatingTail && title.lineBreakMode == .byTruncatingTail, "profile rows use one style")
                 try check(n.width >= 40 && n.minX >= clip.minX - 1 && i.minX >= n.maxX && abs(n.midY - i.midY) < 3 && m.maxX <= clip.maxX + 1 && i.maxX <= m.minX
                           && n.minY >= r.minY && n.maxY <= r.maxY, "the name, then the account and role, share the first line at width \(width)")
-                try check(title.intrinsicContentSize.width <= n.width + 1 || i.width <= 74, "the account and role give way before the name at width \(width)")
+                // The role gives way first, then the name. The account number
+                // keeps room for all twelve digits.
+                let digits: CGFloat = NSString(string: "000000000000").size(withAttributes: [.font: identity.font ?? NSFont.systemFont(ofSize: 12)]).width.rounded(.up) + 6
+                let accountRoom: CGFloat = min(max(72, digits), identity.intrinsicContentSize.width)
+                try check(title.intrinsicContentSize.width <= n.width + 1 || i.width <= accountRoom + 2, "the account and role give way before the name at width \(width)")
+                try check(i.width >= accountRoom - 1, "the account number is never cut through at width \(width)")
                 if !marker.isHidden {
                     let k = rect(marker)
                     try check(marker.stringValue == "Shared from This Mac" && k.minX >= i.maxX && k.maxX <= m.minX && abs(k.midY - n.midY) < 4 && marker.intrinsicContentSize.width <= k.width + 1, "the sharing marker sits at the right of the first line at width \(width)")
@@ -553,10 +557,10 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             // Sign-in menu: session length and management.
             view.catalog = signedCatalog(healthy); view.render()
             guard let sessionMenu = headerMenu(), let lengths = item(sessionMenu, "Session Length")?.submenu else { return false }
-            try check(lengths.items.first?.title == "Automatic (8 hours (AWS default))" && lengths.items.first?.state == .on, "automatic length is the default")
+            try check(lengths.items.first?.title == "Automatic: 8 hours (AWS default)" && lengths.items.first?.state == .on, "automatic length is the default")
             try perform(lengths, "12 hours")
             try check(requested.last?.0 == "aws.session.configure" && requested.last?.1["ssoSessionId"] as? String == sessionID && requested.last?.1["duration"] as? Double == 43200, "custom session length routing")
-            try perform(lengths, "Automatic (8 hours (AWS default))")
+            try perform(lengths, "Automatic: 8 hours (AWS default)")
             try check(requested.last?.0 == "aws.session.configure" && requested.last?.1["duration"] == nil, "automatic length resets")
             for (title, action) in [("Add Profiles…", "addProfiles"), ("Edit Sign-In…", "editSignIn"), ("Remove Sign-In…", "deleteSignIn")] {
                 try perform(sessionMenu, title)
@@ -576,7 +580,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             view.catalog = signedCatalog(tenHours); view.render()
             guard let odd = headerMenu().flatMap({ item($0, "Session Length") })?.submenu else { return false }
             try check(item(odd, "10 hours (set by you)")?.state == .on && odd.items.filter { $0.state == .on }.count == 1, "a length that matches no preset is checked as its own item")
-            try check(odd.items.last?.title == "Custom…" && odd.items.dropLast().last?.isSeparatorItem == true && item(odd, "12 hours") != nil && odd.items.first?.title == "Automatic (AWS default 8 hours)", "Custom follows Automatic and the presets")
+            try check(odd.items.last?.title == "Custom…" && odd.items.dropLast().last?.isSeparatorItem == true && item(odd, "12 hours") != nil && odd.items.first?.title == "Automatic: 8 hours (AWS default)", "Custom follows Automatic and the presets")
             try perform(odd, "Custom…")
             try check(customPrompts.last?.0 == sessionID && customPrompts.last?.1 == 36000, "Custom opens for this sign-in, prefilled with the current length")
             let prefill = AWSSignInPresentation.lengthEntry(36000)
@@ -911,7 +915,15 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             let managedBeforeEmpty = managed.count
             emptyAdd.performClick(nil)
             try check(managed.last?.0 == "addSignIn" && managed.count == managedBeforeEmpty + 1, "empty state Add routing")
+            try check((allSubviews(view.list).first { $0.identifier?.rawValue == "aws-empty-title" } as? NSTextField)?.stringValue == "No AWS profiles on This Mac yet", "an empty list invites adding")
             view.catalog["configWritable"] = false; view.catalog["configIssue"] = "The AWS configuration file is a symbolic link."; view.render()
+            // A configuration that cannot be used is said at the top, in
+            // place of the invitation, and not a second time at the bottom.
+            let unusableTitle = (allSubviews(view.list).first { $0.identifier?.rawValue == "aws-empty-title" } as? NSTextField)?.stringValue ?? ""
+            let unusableText = (allSubviews(view.list).first { $0.identifier?.rawValue == "aws-empty-text" } as? NSTextField)?.stringValue ?? ""
+            try check(unusableTitle == "TerminalDB cannot use the AWS configuration on This Mac" && unusableText.hasPrefix("The AWS configuration file is a symbolic link.") && view.configNotice.isHidden
+                      && !allSubviews(view.list).contains { ($0 as? NSTextField)?.stringValue.contains("No AWS profiles on This Mac yet") == true }, "a configuration that cannot be used is the headline of an empty list")
+            snapshot("empty-unusable-configuration", size: NSSize(width: 600, height: 520))
             try check((allSubviews(view.list).first { $0.identifier?.rawValue == "aws-empty-add" } as? NSButton)?.isEnabled == false, "empty state Add respects a configuration that is not writable")
             view.catalog["configWritable"] = true; view.catalog["signIns"] = [bare]; view.render()
             try check(headers().count == 1 && allSubviews(view.list).allSatisfy { $0.identifier?.rawValue != "aws-empty-add" } && !view.addButton.isHidden, "a sign-in without profiles is not an empty list")
@@ -1017,14 +1029,40 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             // Sign In to All: one button when two or more sign-ins need it.
             var secondSSO = sso("signedOut"); secondSSO["id"] = String(repeating: "c", count: 64); secondSSO["name"] = "second-sso"
             secondSSO["profileIds"] = [String](); secondSSO["start"] = ["ssoSession": "second-sso"]
-            func allCatalog(_ first: [String: Any], _ second: [String: Any], _ third: [String: Any], signing: String = "") -> NSDictionary {
-                var value = signedCatalog(first, console: third); value["signIns"] = [first, second, third]; value["signInProfile"] = signing
-                return ["catalog": value, "state": "ready", "stale": false]
+            // One run for this Mac: a private one here, so nothing outside this test moves it.
+            let run = TDBAWSSignInChain(); view.chain = run
+            try check(TDBAWSAccessPanel().chain === TDBAWSSignInChain.shared, "the page uses the run shared with the footer and the menu")
+            let secondID = String(repeating: "c", count: 64)
+            let chainNames = [sessionID: "workspace-sso", secondID: "second-sso", consoleLogin.id: "admin-console"]
+            func chainSnapshot(_ states: [String: String] = [:], stale: Bool = false) -> NSDictionary {
+                func state(_ id: String) -> String { states[id] ?? "signedOut" }
+                let first = sso(state(sessionID), end: state(sessionID) == "signedIn" ? time + 3600 : nil)
+                var second = secondSSO; second["state"] = state(secondID)
+                if state(secondID) == "signedIn" { second["signedInAt"] = time - 60; second["expectedEnd"] = time + 3600; second["endedAt"] = nil }
+                // Used before, so it is part of a run. A sign-in never used
+                // here is left out of Sign In to All, as in the footer.
+                var third = console(state(consoleLogin.id))
+                if state(consoleLogin.id) == "signedOut" { third["endedAt"] = time - 300 }
+                var value = signedCatalog(first, console: third); value["signIns"] = [first, second, third]
+                return ["catalog": value, "state": stale ? "stale" : "ready", "stale": stale]
             }
+            func chainFooter(_ snapshot: NSDictionary) -> NSDictionary { TDBAWSFooterPresentation.footer(for: snapshot, local: true, now: clock) }
             view.applyStatusSnapshot(["catalog": signedCatalog(healthy, console: console("signedOut")), "state": "ready", "stale": false])
             try check(view.signInAllBar.isHidden, "one sign-in that needs signing in has no Sign In to All")
-            view.applyStatusSnapshot(allCatalog(sso("signedOut"), secondSSO, console("signedOut")))
+            view.applyStatusSnapshot(chainSnapshot())
             view.panel.contentView?.layoutSubtreeIfNeeded()
+            // The order is the footer popover's, so every surface agrees.
+            let order = ((chainFooter(chainSnapshot()) as? [String: Any])?["rows"] as? [[String: Any]] ?? []).filter { $0["needsSignIn"] as? Bool == true }.compactMap { $0["id"] as? String }
+            try check(order.count == 3 && Set(order) == Set(chainNames.keys), "all three fixtures need a sign-in: \(order.count)")
+            func chainName(_ index: Int) -> String { chainNames[order[index]] ?? "" }
+            func startsSignIn(_ request: (String, [String: Any])?, _ index: Int) -> Bool {
+                guard let request, request.0 == "aws.signIn.start", request.1.count == 1 else { return false }
+                switch order[index] {
+                case sessionID: return request.1["profileId"] as? String == engineering.id
+                case secondID: return request.1["ssoSession"] as? String == "second-sso"
+                default: return request.1["profileId"] as? String == consoleLogin.id
+                }
+            }
             try check(!view.signInAllBar.isHidden && view.signInAllButton.title == "Sign In to All" && view.signInAllButton.isEnabled && !view.signInAllButton.isHidden
                       && view.signInAllText.stringValue == "3 sign-ins need you to sign in.", "several signed-out sign-ins offer Sign In to All")
             if let content = view.panel.contentView {
@@ -1039,42 +1077,91 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             snapshot("sign-in-to-all", size: NSSize(width: 600, height: 520))
             let beforeAll = requested.count
             view.signInAllButton.performClick(nil)
-            try check(requested.count == beforeAll + 1 && requested.last?.0 == "aws.signIn.start" && requested.last?.1["profileId"] as? String == consoleLogin.id && requested.last?.1.count == 1, "the first sign-in starts with its own payload, unchanged")
-            try check(view.signInAllButton.isHidden && view.signInAllText.stringValue == "Signing in to admin-console (1 of 3). Cancel on that sign-in stops the rest.", "the chain says where it is")
+            try check(requested.count == beforeAll + 1 && startsSignIn(requested.last, 0) && run.currentID == order[0] && run.total == 3 && run.owner === view, "the first sign-in starts with its own payload, unchanged, in the shared run")
+            try check(view.signInAllButton.isHidden && view.signInAllText.stringValue == "Signing in to " + chainName(0) + " (1 of 3). Cancel on that sign-in stops the rest.", "the run says where it is")
+            try check(headerText("aws-session-state", chainName(0)) == "Starting sign-in…" && headerButton(chainName(0)) == nil, "the sign-in just asked for says so")
+            for index in [1, 2] {
+                try check(headerText("aws-session-state", chainName(index)) == "Waiting to sign in…" && headerButton(chainName(index)) == nil
+                          && headerField("aws-session-state", chainName(index))?.toolTip?.contains("Sign In to All signs in to each one in turn.") == true, "a sign-in waiting its turn says so, with no dead button: " + chainName(index))
+            }
+            snapshot("sign-in-to-all-running", size: NSSize(width: 600, height: 520))
             view.signInAllButton.performClick(nil); view.signInToAll()
-            try check(requested.count == beforeAll + 1, "a running chain cannot be started twice")
-            view.applyStatusSnapshot(allCatalog(sso("signedOut"), secondSSO, console("signingIn"), signing: consoleLogin.id))
-            view.applyStatusSnapshot(allCatalog(sso("signedOut"), secondSSO, console("signingIn"), signing: consoleLogin.id))
-            try check(requested.count == beforeAll + 1, "one sign-in at a time")
-            view.applyStatusSnapshot(["catalog": (allCatalog(sso("signedOut"), secondSSO, console("signedIn")))["catalog"]!, "state": "stale", "stale": true])
+            try check(requested.count == beforeAll + 1, "a running run cannot be started twice")
+            view.applyStatusSnapshot(chainSnapshot([order[0]: "signingIn"]))
+            view.applyStatusSnapshot(chainSnapshot([order[0]: "signingIn"]))
+            try check(requested.count == beforeAll + 1 && headerButton(chainName(0))?.title == "Cancel" && headerText("aws-session-state", chainName(1)) == "Waiting to sign in…", "one sign-in at a time")
+            view.applyStatusSnapshot(chainSnapshot([order[0]: "signedIn"], stale: true))
             try check(requested.count == beforeAll + 1, "the next sign-in waits for a fresh status")
-            view.applyStatusSnapshot(allCatalog(sso("signedOut"), secondSSO, console("signedIn")))
-            try check(requested.count == beforeAll + 2 && requested.last?.1["ssoSession"] as? String == "second-sso" && requested.last?.1.count == 1
-                      && view.signInAllText.stringValue.hasPrefix("Signing in to second-sso (2 of 3)"), "the next starts when the previous finishes")
-            // The second never shows as running: after a short while it
-            // counts as failed and the chain moves on.
-            view.applyStatusSnapshot(allCatalog(sso("signedOut"), secondSSO, console("signedIn")))
+            view.applyStatusSnapshot(chainSnapshot([order[0]: "signedIn"]))
+            try check(requested.count == beforeAll + 2 && startsSignIn(requested.last, 1)
+                      && view.signInAllText.stringValue.hasPrefix("Signing in to " + chainName(1) + " (2 of 3)"), "the next starts when the previous finishes")
+            view.applyStatusSnapshot(chainSnapshot([order[0]: "signedIn"]))
             try check(requested.count == beforeAll + 2, "a start that has not shown yet is given a moment")
-            view.chainGrace = 0
-            view.applyStatusSnapshot(allCatalog(sso("signedOut"), secondSSO, console("signedIn")))
-            try check(requested.count == beforeAll + 3 && requested.last?.1["profileId"] as? String == engineering.id && requested.last?.1["restart"] == nil, "the chain moves on after a failure")
-            view.chainGrace = 20
-            // Cancel on the active header stops the chain.
-            view.applyStatusSnapshot(allCatalog(sso("signingIn"), secondSSO, console("signedIn"), signing: engineering.id))
-            try check(headerButton()?.title == "Cancel" && view.chainCurrent == sessionID, "the active sign-in offers Cancel")
-            headerButton()?.performClick(nil)
-            try check(requested.last?.0 == "aws.signIn.cancel" && view.chainCurrent == nil && view.chainRemaining.isEmpty, "Cancel on the active header stops the chain")
+            // A refused start does not hold up the rest.
+            run.skipCurrent()
+            view.applyStatusSnapshot(chainSnapshot([order[0]: "signedIn"]))
+            try check(requested.count == beforeAll + 3 && startsSignIn(requested.last, 2) && view.signInAllText.stringValue.hasPrefix("Signing in to " + chainName(2) + " (3 of 3)"), "the run moves on after a refused start")
+            // Cancel on the active header stops the run.
+            view.applyStatusSnapshot(chainSnapshot([order[0]: "signedIn", order[2]: "signingIn"]))
+            try check(headerButton(chainName(2))?.title == "Cancel" && run.currentID == order[2], "the active sign-in offers Cancel")
+            headerButton(chainName(2))?.performClick(nil)
+            try check(requested.last?.0 == "aws.signIn.cancel" && !run.isRunning && run.waitingIDs.isEmpty, "Cancel on the active header stops the run")
             let afterCancel = requested.count
-            view.applyStatusSnapshot(allCatalog(sso("signedOut"), secondSSO, console("signedIn")))
-            try check(requested.count == afterCancel && !view.signInAllBar.isHidden && !view.signInAllButton.isHidden && view.signInAllText.stringValue == "2 sign-ins need you to sign in.", "a stopped chain starts nothing more and offers the button again")
-            // A failed start reply moves on at once.
-            view.signInAllButton.performClick(nil)
-            try check(requested.count == afterCancel + 1 && requested.last?.1["ssoSession"] as? String == "second-sso", "a new chain starts with the first sign-in that needs it")
-            view.chainFailed = true
-            view.applyStatusSnapshot(allCatalog(sso("signedOut"), secondSSO, console("signedIn")))
-            try check(requested.count == afterCancel + 2 && requested.last?.1["profileId"] as? String == engineering.id, "a refused start moves to the next sign-in")
-            view.applyStatusSnapshot(allCatalog(sso("signedIn", end: time + 3600), secondSSO, console("signedIn")))
-            try check(view.chainCurrent == nil && view.signInAllBar.isHidden && requested.count == afterCancel + 2, "the chain ends after the last sign-in")
+            view.applyStatusSnapshot(chainSnapshot([order[0]: "signedIn"]))
+            try check(requested.count == afterCancel && !view.signInAllBar.isHidden && !view.signInAllButton.isHidden && view.signInAllText.stringValue == "2 sign-ins need you to sign in."
+                      && headerText("aws-session-state", chainName(1)).hasPrefix("Signed out") && headerButton(chainName(1))?.title == "Sign In" && headerButton(chainName(1))?.isEnabled == true, "a stopped run starts nothing more and offers the buttons again")
+
+            // A run started outside the page (the footer popover or the app
+            // menu) shows the same progress here, and the page sends nothing
+            // the starter already sent.
+            let outside = chainSnapshot([order[0]: "signedIn"])
+            let starter = NSObject()
+            run.begin(chainFooter(outside)); run.owner = starter
+            let sentOutside = run.advance(chainFooter(outside), now: clock) as? [String: Any]
+            try check(sentOutside?["signIn"] as? String == order[1] && requested.count == afterCancel, "the starter sends the first request itself")
+            try check(!view.signInAllBar.isHidden && view.signInAllButton.isHidden && view.signInAllText.stringValue == "Signing in to " + chainName(1) + " (1 of 2). Cancel on that sign-in stops the rest.", "a run started outside the page shows its progress on the page")
+            try check(headerText("aws-session-state", chainName(2)) == "Waiting to sign in…" && headerButton(chainName(2)) == nil && headerText("aws-session-state", chainName(1)) == "Starting sign-in…", "its waiting sign-in says it is waiting, not Signed out with a dead button")
+            view.signInToAll()
+            try check(requested.count == afterCancel && run.owner === starter, "the page cannot start a second run over it")
+            view.applyStatusSnapshot(chainSnapshot([order[0]: "signedIn", order[1]: "signingIn"]))
+            try check(requested.count == afterCancel && headerButton(chainName(1))?.title == "Cancel" && headerText("aws-session-state", chainName(2)) == "Waiting to sign in…"
+                      && view.signInAllText.stringValue.hasPrefix("Signing in to " + chainName(1) + " (1 of 2)"), "the page follows the run while its sign-in is open")
+            snapshot("sign-in-to-all-started-elsewhere", size: NSSize(width: 600, height: 520))
+            view.applyStatusSnapshot(chainSnapshot([order[0]: "signedIn", order[1]: "signedIn"]))
+            try check(requested.count == afterCancel + 1 && startsSignIn(requested.last, 2) && view.signInAllText.stringValue.hasPrefix("Signing in to " + chainName(2) + " (2 of 2)"), "the page moves the run on when it sees the sign-in finish first")
+            view.applyStatusSnapshot(chainSnapshot([order[0]: "signedIn", order[1]: "signedIn", order[2]: "signingIn"]))
+            // Cancel from the page ends a run someone else started.
+            headerButton(chainName(2))?.performClick(nil)
+            try check(requested.last?.0 == "aws.signIn.cancel" && !run.isRunning, "Cancel on the page stops a run started elsewhere")
+            run.begin(chainFooter(chainSnapshot([order[0]: "signedIn", order[1]: "signedIn"]))); run.owner = starter
+            _ = run.advance(chainFooter(chainSnapshot([order[0]: "signedIn", order[1]: "signedIn"])), now: clock)
+            let beforeEnd = requested.count
+            view.applyStatusSnapshot(chainSnapshot([order[0]: "signedIn", order[1]: "signedIn", order[2]: "signedIn"]))
+            try check(!run.isRunning && run.total == 0 && view.signInAllBar.isHidden && requested.count == beforeEnd, "the run ends after the last sign-in")
+            // Closing the page ends only a run the page started.
+            run.begin(chainFooter(chainSnapshot())); run.owner = starter
+            let closing = TDBAWSAccessPanel(); closing.hostConnectionForTesting = true; closing.chain = run
+            closing.stop()
+            try check(run.isRunning, "closing a page leaves a run started elsewhere alone")
+            run.cancel()
+
+            // Editing and deleting are not offered during a browser sign-in:
+            // the service would refuse them.
+            view.applyStatusSnapshot(["catalog": signedCatalog(sso("signingIn")), "state": "ready", "stale": false])
+            for title in ["Edit Sign-In…", "Remove Sign-In…"] {
+                let entry = headerMenu().flatMap { item($0, title) }
+                try check(entry != nil && entry?.isEnabled == false && entry?.toolTip == TDBAWSAccessPanel.busyEditNote, "not offered during a sign-in, with the reason: " + title)
+            }
+            let busyDelete = item(try menu("engineering"), "Delete Profile…"), busyEdit = item(try menu("engineering"), "Edit…")
+            try check(busyDelete?.isEnabled == false && busyDelete?.toolTip == TDBAWSAccessPanel.busyEditNote && busyEdit?.isEnabled == false && busyEdit?.toolTip == TDBAWSAccessPanel.busyEditNote, "a profile cannot be edited or deleted during a sign-in")
+            try check(TDBAWSAccessPanel.busyEditNote == "Available when the sign-in in progress finishes or is canceled.", "the reason is in plain words")
+            view.applyStatusSnapshot(["catalog": signedCatalog(healthy), "state": "ready", "stale": false])
+            for title in ["Edit Sign-In…", "Remove Sign-In…"] {
+                let entry = headerMenu().flatMap { item($0, title) }
+                try check(entry?.isEnabled == true && entry?.toolTip == nil, "offered again when no sign-in is in progress: " + title)
+            }
+            try check(item(try menu("engineering"), "Delete Profile…")?.isEnabled == true && item(try menu("engineering"), "Edit…")?.isEnabled == true, "a profile can be edited and deleted again")
+            try check((headerField("aws-session-kind", consoleTitle)?.lineBreakMode ?? .byClipping) == .byTruncatingTail, "a long console identity loses its end, not the middle of its account number")
             view.applyStatusSnapshot(["catalog": signedCatalog(healthy), "state": "ready", "stale": false]); view.status.stringValue = ""
             let borrowed = TDBSessionClient()
             let embedded = TDBAWSAccessPanel(client: borrowed, workstationName: "This Mac", local: true)
@@ -1141,12 +1228,57 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
                 embedded.applyStatusSnapshot(["catalog": before.0, "state": "ready", "stale": false]); embedded.status.stringValue = before.1
                 fixtureWindow.setContentSize(NSSize(width: 600, height: 480)); embedded.view.layoutSubtreeIfNeeded(); embedded.list.layoutSubtreeIfNeeded()
             }
+            // A system with a wider font (earlier versions of macOS) must not
+            // truncate any button: widths come from the titles, not from
+            // numbers tuned to one font.
+            // Checked about 8 percent wider, and again far wider than any
+            // system font, where a column sized for one font would fail.
+            for wider in [1.08, 1.3] {
+                TDBAWSAccessPanel.textScaleForTesting = CGFloat(wider)
+                defer { TDBAWSAccessPanel.textScaleForTesting = 1 }
+                func untruncated(_ root: NSView, _ place: String) throws {
+                    for case let control as NSButton in allSubviews(root) where !control.isHiddenOrHasHiddenAncestor && !control.title.isEmpty {
+                        let needed: CGFloat = control.fittingSize.width
+                        let given: CGFloat = control.frame.width
+                        try check(needed <= given + 0.5, "with a wider font the button title fits at " + place + ": " + control.title + " needs \(needed), has \(given)")
+                    }
+                }
+                var open = sso("signedIn", end: time + 8 * 3600, source: "learned"); open["id"] = "fixture-wide-open"; open["name"] = "company-sso"
+                open["profileIds"] = [engineering.id, production.id, matchingNative.id]
+                var shut = sso("signedOut"); shut["id"] = "fixture-wide-shut"; shut["name"] = "partner-sso"; shut["profileIds"] = [migrated.id]; shut["start"] = ["ssoSession": "partner-sso"]
+                var wideCatalog = signedCatalog(sso("signedIn", end: time + 8 * 3600)); wideCatalog["signIns"] = [open, shut, console("signedOut")]
+                let wideSnapshot: NSDictionary = ["catalog": wideCatalog, "state": "ready", "stale": false]
+                let wideStore = AWSSignInDisclosureStore.memory(); wideStore.setExpanded("fixture-wide-open", true)
+                // The page in the Accounts pane of a 960 by 632 window.
+                let widePane = TDBAWSAccessPanel(client: TDBSessionClient(), workstationName: "This Mac", local: true)
+                widePane.hostConnectionForTesting = true; widePane.staleNoticeDelay = 0; widePane.clockForTesting = clock; widePane.disclosureStore = wideStore; widePane.chain = TDBAWSSignInChain()
+                let wideWindow = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 519, height: 508), styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+                wideWindow.contentView = widePane.view
+                defer { widePane.stop(); wideWindow.close() }
+                widePane.applyStatusSnapshot(wideSnapshot)
+                widePane.view.layoutSubtreeIfNeeded(); widePane.list.layoutSubtreeIfNeeded()
+                try check(header("company-sso", widePane).flatMap { descendant($0, "aws-session-primary") as? NSButton }?.title == "Reauthenticate", "the wider-font fixture shows Reauthenticate")
+                try untruncated(widePane.view, "the 960 x 632 pane")
+                try check(abs(widePane.view.bounds.width - 519) < 1, "a wider font does not widen the pane")
+                // The standalone window at 600 and 640.
+                let wideStandalone = TDBAWSAccessPanel(); wideStandalone.hostConnectionForTesting = true; wideStandalone.staleNoticeDelay = 0
+                wideStandalone.clockForTesting = clock; wideStandalone.disclosureStore = wideStore; wideStandalone.chain = TDBAWSSignInChain()
+                defer { wideStandalone.stop() }
+                wideStandalone.applyStatusSnapshot(wideSnapshot)
+                for width in [600.0, 640.0] {
+                    wideStandalone.panel.setContentSize(NSSize(width: width, height: 560))
+                    guard let content = wideStandalone.panel.contentView else { throw PeerFailure("AWS interface: missing content view") }
+                    content.layoutSubtreeIfNeeded(); wideStandalone.list.layoutSubtreeIfNeeded()
+                    try check(abs(content.bounds.width - width) < 1, "a wider font does not widen the window at \(width)")
+                    try untruncated(content, "width \(width)")
+                }
+            }
             // In the Accounts pane of the smallest window the page gets about
             // 519 by 288 points. The pinned row must still be whole there,
             // even with the status line and the configuration notice showing.
             let roomyStatus = embedded.status.stringValue, roomyCatalog = embedded.catalog
             embedded.catalog["configWritable"] = false; embedded.catalog["configIssue"] = "The AWS configuration file is a symbolic link."; embedded.render()
-            embedded.status.stringValue = "Sign-in was cancelled."
+            embedded.status.stringValue = "Sign-in was canceled."
             fixtureWindow.setContentSize(NSSize(width: 519, height: 288)); embedded.view.layoutSubtreeIfNeeded(); embedded.list.layoutSubtreeIfNeeded()
             let smallest = embedded.view.bounds
             try check(abs(smallest.height - 288) < 1 && abs(smallest.width - 519) < 1, "the embedded page takes the pane size of the smallest window, got \(smallest.size), needs \(embedded.view.fittingSize)")
@@ -1571,11 +1703,16 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         // the edge reads as more list rather than as a drawing fault.
         scroll.contentView.postsBoundsChangedNotifications = true; scroll.contentView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(listScrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        NotificationCenter.default.addObserver(self, selector: #selector(chainChanged(_:)), name: TDBAWSSignInChain.didChangeNotification, object: nil)
+        isViewLoadedForChain = true
         NotificationCenter.default.addObserver(self, selector: #selector(listScrolled), name: NSView.frameDidChangeNotification, object: scroll.contentView)
         topEdge.identifier = .init("aws-list-top-edge"); bottomEdge.identifier = .init("aws-list-bottom-edge")
         configNotice.font = .systemFont(ofSize: 12); configNotice.textColor = .systemOrange
         configNotice.identifier = .init("aws-config-issue"); configNotice.isHidden = true
         configNotice.setAccessibilityLabel("Why AWS profiles cannot be changed")
+        for fixed in [localAuthCancel, localAuthSharing, sharingButton, backButton, helpButton, signInAllButton, cancel, addButton] {
+            Self.scale(fixed); fixed.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
         listNote.font = .systemFont(ofSize: 12); listNote.textColor = .secondaryLabelColor
         listNote.identifier = .init("aws-list-note"); listNote.isHidden = true
         // In the pane of the smallest window, with the note, a status
@@ -1700,7 +1837,8 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         active = false; lifecycle += 1; statusRequestPending = false; pending = false
         timer?.invalidate(); timer = nil
         failQueued("AWS Access closed before this finished.")
-        endChain(); staleTimer?.invalidate(); staleTimer = nil; staleSince = nil
+        if chain.owner === self { chain.cancel() }
+        staleTimer?.invalidate(); staleTimer = nil; staleSince = nil
         localAuthClient?.close(); localAuthClient = nil; localAuthStatusPending = false
         if localAuthStarting && !localAuthWasSubmitted {
             localAuthMonitoring = false
@@ -1736,6 +1874,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         snapshotMessage = snapshot["message"] as? String
         snapshotStale = snapshot["stale"] as? Bool == true || snapshotState != "ready"
         catalog = envelope ?? (snapshot as? [String: Any] ?? [:])
+        lastSnapshot = snapshot as? [String: Any] ?? [:]
         trackSignInAttempt()
         applyCatalogStatus(catalog, restoreFreshState: wasStale && !snapshotStale && staleNoticeShown)
         if snapshotStale {
@@ -1756,7 +1895,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         }
         updateSubtitle(); render(); updateFooterCancel()
         statusDidChange?(snapshot)
-        drainQueue(); advanceChain()
+        drainQueue(); driveChain()
     }
 
     private func showStaleNotice() {
@@ -1923,8 +2062,32 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         for view in row.arrangedSubviews { view.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true }
     }
 
+    // Tests set this above 1 to stand in for a system whose font is wider,
+    // as on earlier versions of macOS. Every button's text is drawn larger by
+    // that factor, and nothing may truncate.
+    static var textScaleForTesting: CGFloat = 1
+    private static func scale(_ control: NSButton) {
+        let factor: CGFloat = textScaleForTesting
+        guard factor != 1, let font = control.font else { return }
+        control.font = NSFont.systemFont(ofSize: font.pointSize * factor)
+    }
+
+    // The width a button needs for a title, measured from the button itself:
+    // its text in the system's font plus the bezel's own padding.
+    private var measuredTitleWidths: [String: CGFloat] = [:]
+    private func titleWidth(_ title: String) -> CGFloat {
+        let key: String = title + "|" + String(Double(Self.textScaleForTesting))
+        if let known = measuredTitleWidths[key] { return known }
+        let probe = NSButton(title: title, target: nil, action: nil)
+        Self.scale(probe)
+        let width: CGFloat = probe.fittingSize.width.rounded(.up)
+        measuredTitleWidths[key] = width
+        return width
+    }
+
     private func button(_ title: String, action: @escaping () -> Void) -> NSButton {
         let value = NSButton(title: title, target: self, action: #selector(invokeAction(_:)))
+        Self.scale(value)
         buttonActions[ObjectIdentifier(value)] = action
         value.isEnabled = !pending && canMutate
         return value
@@ -2009,6 +2172,10 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
     // and always happen on this Mac.
     private var canManageProfiles: Bool { isLocalWorkstation && catalog["signIns"] is [[String: Any]] }
     private var configWritable: Bool { catalog["configWritable"] as? Bool ?? true }
+    static let busyEditNote = "Available when the sign-in in progress finishes or is canceled."
+    /// Why editing and deleting are unavailable right now, or nil. The
+    /// service refuses them during a browser sign-in, so they are not offered.
+    private var editBlock: String? { !configWritable ? configIssue : signInBusy ? Self.busyEditNote : nil }
     private var configIssue: String {
         let issue = catalog["configIssue"] as? String ?? ""
         return issue.isEmpty ? "TerminalDB cannot change the AWS configuration file on This Mac." : issue
@@ -2081,7 +2248,8 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         addButton.isEnabled = !pending && canMutate && configWritable
         addButton.toolTip = configWritable ? "Add an AWS sign-in or a console-login profile." : configIssue
         // The reason is on the page, not only in a tooltip.
-        let blocked = canManageProfiles && !configWritable && tabs.selectedSegment == 0
+        // An empty list already says it at the top.
+        let blocked = canManageProfiles && !configWritable && tabs.selectedSegment == 0 && !empty
         configNotice.stringValue = blocked ? configIssue : ""; configNotice.toolTip = blocked ? "Add, edit and delete are unavailable until this is resolved. Sign-in and sharing still work." : nil
         configNotice.isHidden = !blocked
         updateSignInAll()
@@ -2090,74 +2258,66 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
 
     // MARK: Sign In to All
 
-    private var signInsNeedingSignIn: [AWSSignInPresentation] {
-        guard isLocalWorkstation else { return [] }
-        return (AWSSignInPresentation.signIns(catalog: catalog) ?? []).filter { $0.needsSignIn(now: now) && !$0.start.isEmpty }
+    // The same presentation the footer popover lists, so the page, the
+    // popover and the menu agree on which sign-ins a run covers and in what
+    // order.
+    private var chainFooter: NSDictionary {
+        var snapshot = lastSnapshot
+        snapshot["catalog"] = catalog
+        if snapshot["state"] == nil { snapshot["state"] = snapshotStale ? "stale" : "ready" }
+        if snapshot["summary"] == nil { snapshot["summary"] = TDBAWSStatusModel.summary(catalog, now: now) }
+        return TDBAWSFooterPresentation.footer(for: snapshot as NSDictionary, local: true, now: now)
+    }
+    private var signInAllCount: Int { isLocalWorkstation ? (chainFooter["signInAllCount"] as? Int ?? 0) : 0 }
+    private var chainRuns: Bool { isLocalWorkstation && chain.isRunning }
+    /// What a sign-in's header says while a run has not reached it yet, or
+    /// has just asked for it. Nil when the header speaks for itself.
+    private func chainNote(_ signIn: AWSSignInPresentation) -> String? {
+        guard chainRuns, signIn.state != "signingIn" else { return nil }
+        if chain.waitingIDs.contains(signIn.id) { return "Waiting to sign in…" }
+        if chain.currentID == signIn.id && signIn.needsSignIn(now: now) { return "Starting sign-in…" }
+        return nil
     }
 
     private func updateSignInAll() {
-        let needing = signInsNeedingSignIn
-        let running = chainCurrent != nil
-        signInAllBar.isHidden = tabs.selectedSegment == 1 || !(running || needing.count >= 2)
+        let count = signInAllCount
+        let running = chainRuns
+        signInAllBar.isHidden = tabs.selectedSegment == 1 || !(running || count >= 2)
         if running {
-            let title = (AWSSignInPresentation.signIns(catalog: catalog) ?? []).first { $0.id == chainCurrent }?.title ?? "AWS"
-            signInAllText.stringValue = "Signing in to " + title + " (\(chainTotal - chainRemaining.count) of \(chainTotal)). Cancel on that sign-in stops the rest."
+            let title = (AWSSignInPresentation.signIns(catalog: catalog) ?? []).first { $0.id == chain.currentID }?.title
+            signInAllText.stringValue = title.map { "Signing in to " + $0 + " (\(chain.position) of \(chain.total)). Cancel on that sign-in stops the rest." }
+                ?? "Signing in to each one in turn. Cancel on a sign-in stops the rest."
         } else {
-            signInAllText.stringValue = "\(needing.count) sign-ins need you to sign in."
+            signInAllText.stringValue = "\(count) sign-ins need you to sign in."
         }
         signInAllText.toolTip = signInAllText.stringValue
         signInAllButton.isHidden = running
         signInAllButton.isEnabled = !pending && canMutate && !signInBusy
     }
 
+    // Starts the shared run, the same one the footer popover and the app
+    // menu start.
     @objc private func signInToAll() {
-        let needing = signInsNeedingSignIn
-        guard chainCurrent == nil, needing.count >= 2, !pending, canMutate, !signInBusy else { return }
-        chainRemaining = needing.map(\.id); chainTotal = needing.count
-        startNextInChain()
+        guard !chainRuns, signInAllCount >= 2, !pending, canMutate, !signInBusy else { return }
+        chain.begin(chainFooter); chain.owner = self
+        driveChain()
     }
 
-    private func endChain() {
-        guard chainCurrent != nil || !chainRemaining.isEmpty else { return }
-        chainRemaining.removeAll(); chainCurrent = nil; chainTotal = 0
-        rowsSignature = ""; updateSignInAll()
+    @objc private func chainChanged(_ note: Notification) {
+        guard (note.object as AnyObject?) === chain else { return }
+        rowsSignature = ""; render()
     }
 
-    // One browser sign-in at a time. Each start sends that sign-in's own
-    // payload from the catalog, unchanged.
-    private func startNextInChain() {
-        chainCurrent = nil
-        let signIns = AWSSignInPresentation.signIns(catalog: catalog) ?? []
-        while !chainRemaining.isEmpty {
-            let id = chainRemaining.removeFirst()
-            guard let signIn = signIns.first(where: { $0.id == id }), signIn.needsSignIn(now: now), !signIn.start.isEmpty else { continue }
-            chainCurrent = id; chainSawActive = false; chainStarted = false; chainFailed = false
-            break
-        }
-        if chainCurrent == nil { chainTotal = 0 }
-        advanceChain()
-        updateSignInAll()
-    }
-
-    // Called with every status. Starts the current sign-in once the status
-    // is fresh, then moves on when it has finished or failed.
-    private func advanceChain() {
-        guard let current = chainCurrent else { return }
-        guard permits("aws.signIn.start") else { endChain(); return }
+    // Called with every status. The run itself decides when the sign-in it
+    // is on is over and which one is next. Whoever sees that first, this
+    // page or a window's footer, sends the request, once.
+    private func driveChain() {
+        guard chainRuns else { return }
+        guard permits("aws.signIn.start") else { if chain.owner === self { chain.cancel() }; return }
         guard !snapshotStale, !pending else { return }
-        let signIn = (AWSSignInPresentation.signIns(catalog: catalog) ?? []).first { $0.id == current }
-        if !chainStarted {
-            guard let signIn, !signInBusy else { if signIn == nil { startNextInChain() }; return }
-            chainStarted = true; chainStartedAt = Date()
-            request("aws.signIn.start", signIn.start)
-            return
-        }
-        if signInBusy && !chainFailed { chainSawActive = true; return }
-        let signedIn = signIn.map { $0.state == "signedIn" && !$0.needsSignIn(now: now) } ?? false
-        // A start that never showed as running is given a short while
-        // before it counts as failed.
-        guard chainFailed || chainSawActive || signedIn || signIn == nil || Date().timeIntervalSince(chainStartedAt) >= chainGrace else { return }
-        startNextInChain()
+        guard let next = chain.advance(chainFooter, now: now) as? [String: Any], let operation = next["operation"] as? String,
+              let payload = next["payload"] as? [String: Any] else { return }
+        request(operation, payload)
     }
 
     // Buttons only, and only for real work. Sharing lives in the row's menu,
@@ -2190,6 +2350,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
 
     private func localSignInButton(target: String, label: String) -> NSButton {
         let value = NSButton(title: "Sign In Here…", target: self, action: #selector(invokeAction(_:)))
+        Self.scale(value)
         buttonActions[ObjectIdentifier(value)] = { [weak self] in self?.requestLocalSignIn(target) }
         value.isEnabled = !pending && !snapshotStale
         value.toolTip = "Sign in on This Mac, then share access with " + workstationName + " through your approved connection."
@@ -2225,7 +2386,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             guard let self else { return }; self.openSharing()
         }
         setup.setAccessibilityLabel(buttonTitle + " for AWS sharing")
-        setup.widthAnchor.constraint(equalToConstant: 140).isActive = true
+        setup.widthAnchor.constraint(equalToConstant: max(140, titleWidth(buttonTitle))).isActive = true
         let line = NSStackView(views: [text, setup])
         line.orientation = .horizontal; line.alignment = .centerY; line.spacing = 12
         line.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
@@ -2234,9 +2395,16 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
 
     // Nothing is configured yet: say so briefly and offer the next step.
     private func emptyState() -> NSStackView {
-        let heading = NSTextField(labelWithString: "No AWS profiles on This Mac yet")
+        // A configuration that cannot be used is the reason the list is
+        // empty, so it is said here, at the top, in place of the invitation.
+        let unusable = !configWritable && !configIssue.isEmpty
+        let heading = NSTextField(labelWithString: unusable ? "TerminalDB cannot use the AWS configuration on This Mac" : "No AWS profiles on This Mac yet")
         heading.font = .systemFont(ofSize: 14, weight: .semibold); heading.identifier = .init("aws-empty-title")
-        let text = label("Add an AWS sign-in to choose the accounts and roles you use, or receive access from an approved Mac in Sharing. Profiles already in your AWS CLI configuration appear here automatically.")
+        heading.lineBreakMode = .byTruncatingTail; heading.toolTip = heading.stringValue
+        heading.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let text = label(unusable ? configIssue + " Profiles appear here, and Add becomes available, once that is resolved."
+            : "Add an AWS sign-in to choose the accounts and roles you use, or receive access from an approved Mac in Sharing. Profiles already in your AWS CLI configuration appear here automatically.")
+        text.identifier = .init("aws-empty-text")
         let add = button("Add…") { [weak self] in self?.manage(.addSignIn) }
         add.identifier = .init("aws-empty-add"); add.bezelColor = .controlAccentColor
         add.isEnabled = add.isEnabled && configWritable
@@ -2415,11 +2583,11 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         if canManageProfiles && item.hasLocalProfile {
             separate(menu)
             if !item.isInstalled {
-                addMenuItem("Edit…", to: menu, enabled: configWritable) { [weak self] in self?.manage(.editProfile(id, name: name)) }
-                if !configWritable { menu.items.last?.toolTip = configIssue }
+                addMenuItem("Edit…", to: menu, enabled: editBlock == nil) { [weak self] in self?.manage(.editProfile(id, name: name)) }
+                menu.items.last?.toolTip = editBlock
             }
-            addMenuItem("Delete Profile…", to: menu, enabled: configWritable) { [weak self] in self?.manage(.deleteProfile(id, name: name)) }
-            if !configWritable { menu.items.last?.toolTip = configIssue }
+            addMenuItem("Delete Profile…", to: menu, enabled: editBlock == nil) { [weak self] in self?.manage(.deleteProfile(id, name: name)) }
+            menu.items.last?.toolTip = editBlock
         }
     }
 
@@ -2463,9 +2631,14 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         state.font = .systemFont(ofSize: 12, weight: .medium)
         state.textColor = summary.needsAttention ? .systemOrange : .labelColor
         state.identifier = .init("aws-session-state")
+        // A Sign In to All run that has not reached this sign-in says so,
+        // in the footer popover's words, in place of a button that would
+        // do nothing.
+        let waitingNote = chainNote(signIn)
+        if let waitingNote { state.stringValue = waitingNote; state.textColor = .secondaryLabelColor }
         // The full sentence, why an end time may be approximate, and that
         // access is checked without being asked.
-        var explanation = [summary.detail]
+        var explanation = [waitingNote == nil ? "" : "Sign In to All signs in to each one in turn. Cancel on the sign-in in progress stops the rest.", summary.detail]
         if signIn.state == "signedIn", signIn.expectedEnd != nil, signIn.endIsEstimate {
             explanation.append("This end time is an estimate. AWS does not report when a session ends, so TerminalDB times it from your last sign-in, using a session length of " + AWSSignInPresentation.length(signIn.duration) + "."
                 + (isLocalWorkstation && signIn.canConfigure ? " If that is not what your AWS administrator set, change Session Length in the actions menu." : ""))
@@ -2503,13 +2676,14 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             field.lineBreakMode = .byTruncatingTail; field.maximumNumberOfLines = 1; field.toolTip = field.toolTip ?? field.stringValue
             field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
-        // A long principal keeps both its account and its end.
-        detail.lineBreakMode = .byTruncatingMiddle
+        // A long principal loses its end first, so the account number is
+        // never cut through. The tooltip has the whole line.
+        detail.lineBreakMode = .byTruncatingTail
         let menu = NSMenu(); menu.autoenablesItems = false; menu.delegate = self
         if isLocalWorkstation && signIn.canConfigure {
             let lengthItem = NSMenuItem(title: "Session Length", action: nil, keyEquivalent: "")
             let lengths = NSMenu(); lengths.autoenablesItems = false; lengths.delegate = self
-            let automatic = signIn.durationSource == "custom" ? "Automatic (AWS default " + AWSSignInPresentation.length(AWSSignInPresentation.defaultDuration(kind: signIn.kind)) + ")" : "Automatic (" + signIn.lengthDescription + ")"
+            let automatic = signIn.durationSource == "custom" ? "Automatic: " + AWSSignInPresentation.length(AWSSignInPresentation.defaultDuration(kind: signIn.kind)) + " (AWS default)" : "Automatic: " + signIn.lengthDescription
             addMenuItem(automatic, to: lengths) { [weak self] in self?.configureSession(signIn.id, duration: nil) }
             lengths.items.last?.state = signIn.durationSource == "custom" ? .off : .on
             lengths.addItem(.separator())
@@ -2538,11 +2712,11 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
                 // sign-ins as not editable. The items stay, disabled, so the
                 // menu does not change shape.
                 if signIn.editable || !configWritable {
-                    addMenuItem("Edit Sign-In…", to: menu, enabled: configWritable) { [weak self] in self?.manage(.editSignIn(signIn.id)) }
-                    if !configWritable { menu.items.last?.toolTip = configIssue }
+                    addMenuItem("Edit Sign-In…", to: menu, enabled: editBlock == nil) { [weak self] in self?.manage(.editSignIn(signIn.id)) }
+                    menu.items.last?.toolTip = editBlock
                     separate(menu)
-                    addMenuItem("Remove Sign-In…", to: menu, enabled: configWritable) { [weak self] in self?.manage(.deleteSignIn(signIn.id)) }
-                    if !configWritable { menu.items.last?.toolTip = configIssue }
+                    addMenuItem("Remove Sign-In…", to: menu, enabled: editBlock == nil) { [weak self] in self?.manage(.deleteSignIn(signIn.id)) }
+                    menu.items.last?.toolTip = editBlock
                 }
             }
         } else if let console {
@@ -2565,7 +2739,9 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             }
         case .signIn, .reauthenticate:
             let action = summary.action
-            if isLocalWorkstation {
+            if waitingNote != nil {
+                // Its turn comes by itself.
+            } else if isLocalWorkstation {
                 let value = button(action.title) { [weak self] in self?.startSignIn(signIn, restart: action == .reauthenticate) }
                 value.isEnabled = value.isEnabled && !signInBusy && !signIn.start.isEmpty
                 value.bezelColor = action == .signIn ? .controlAccentColor : nil
@@ -2629,7 +2805,20 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         return row
     }
 
-    private var profileActionWidth: CGFloat { embedded ? (profileRows.contains(where: recoversNativeSource) ? 144 : 132) : 140 }
+    // One column for every row's button, so they line up. Its width is the
+    // widest title the column can show, measured in the system's own font,
+    // and never less than the designed width. A fixed number would truncate
+    // "Reauthenticate" on a system whose font is wider.
+    private var profileActionWidth: CGFloat {
+        let recovers: Bool = profileRows.contains(where: recoversNativeSource)
+        var width: CGFloat = embedded ? (recovers ? 144 : 132) : 140
+        var titles: [String] = ["Sign In", "Reauthenticate", "Cancel", "Sign In Again", "Sync Now", "Review…", "Sign In Here…"]
+        titles.append(scoped("Use on This Mac"))
+        titles.append(scoped("Use on This Mac") + "…")
+        if recovers { titles.append("Use Shared Access…") }
+        for title in titles { width = max(width, titleWidth(title)) }
+        return min(width, 260)
+    }
 
     private func addListRow(_ row: NSView) {
         list.addArrangedSubview(row)
@@ -2743,7 +2932,8 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             field.lineBreakMode = .byTruncatingTail; field.maximumNumberOfLines = 1
             field.toolTip = field.stringValue
         }
-        identity.lineBreakMode = .byTruncatingMiddle
+        // The role loses its end first. The account number is never cut through.
+        identity.lineBreakMode = .byTruncatingTail
         identity.font = .systemFont(ofSize: 12); identity.textColor = .secondaryLabelColor
         marker.font = .systemFont(ofSize: 11); marker.textColor = .tertiaryLabelColor
         let ready = model.status.text.hasPrefix("Ready") && !model.status.attention
@@ -2789,7 +2979,11 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         marker.setContentCompressionResistancePriority(.init(490), for: .horizontal); marker.setContentHuggingPriority(.required, for: .horizontal)
         state.setContentCompressionResistancePriority(twoLines ? .defaultLow : .init(495), for: .horizontal)
         state.setContentHuggingPriority(twoLines ? .init(1) : .required, for: .horizontal)
-        let floor = identity.widthAnchor.constraint(greaterThanOrEqualToConstant: 72); floor.priority = .init(485)
+        // Room for a whole twelve-digit account number before the name
+        // takes the rest: the account is never cut through.
+        let digits: CGFloat = NSString(string: "000000000000").size(withAttributes: [.font: identity.font ?? NSFont.systemFont(ofSize: 12)]).width.rounded(.up) + 6
+        let accountRoom: CGFloat = min(max(72, digits), identity.intrinsicContentSize.width)
+        let floor = identity.widthAnchor.constraint(greaterThanOrEqualToConstant: accountRoom); floor.priority = .init(485)
         var constraints = [
             row.heightAnchor.constraint(equalToConstant: twoLines ? 62 : 34), floor,
             more.trailingAnchor.constraint(equalTo: row.trailingAnchor), more.widthAnchor.constraint(equalToConstant: 28),
@@ -2989,7 +3183,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             if Self.localSignInToResume == profileID && Self.localSignInAttemptToResume == localAuthAttempt { Self.localSignInToResume = nil; Self.localSignInAttemptToResume = nil }
             let phase = local["phase"] as? String ?? ""
             if phase.localizedCaseInsensitiveContains("cancel") {
-                localAuthBanner.stringValue = "Sign-in on This Mac was cancelled. The execution Mac’s profiles are unchanged."
+                localAuthBanner.stringValue = "Sign-in on This Mac was canceled. The execution Mac’s profiles are unchanged."
             } else if phase.localizedCaseInsensitiveContains("fail") || phase.localizedCaseInsensitiveContains("could not") || phase.localizedCaseInsensitiveContains("did not finish") || phase.localizedCaseInsensitiveContains("still needs sign-in") || phase.localizedCaseInsensitiveContains("but") {
                 localAuthBanner.stringValue = "Sign-in on This Mac needs attention. Open AWS Access on This Mac to review it."
             } else if !localAuthWasSubmitted && !localAuthObserved {
@@ -3006,7 +3200,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         let generation = lifecycle, attempt = localAuthGeneration
         sendLocalAuth("aws.signIn.cancel", payload: ["profileId": profileID, "signInAttempt": authAttempt]) { [weak self] result in
             guard let self, self.active, self.lifecycle == generation, self.localAuthGeneration == attempt else { return }
-            if result["error"] != nil { self.localAuthBanner.stringValue = "Sign-in on This Mac could not be cancelled. Check its current browser sign-in." }
+            if result["error"] != nil { self.localAuthBanner.stringValue = "Sign-in on This Mac could not be canceled. Check its current browser sign-in." }
             else {
                 self.localAuthCancelable = false; self.localAuthMonitoring = false; self.localAuthStatusPending = false; self.localAuthCancel.isHidden = true
                 self.localAuthGeneration += 1
@@ -3096,7 +3290,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         if let confirmRemoveForTesting { confirmRemoveForTesting(id, source); return }
         let alert = NSAlert()
         alert.messageText = source ? "Stop sharing \(name) from " + workstationName + "?" : "Remove \(name) from TerminalDB on " + workstationName + "?"
-        alert.informativeText = scoped("This stops sharing this AWS access from This Mac and removes its TerminalDB-managed profile aliases. Their original settings are restored when safe. Other AWS profiles stay unchanged. Temporary credentials already copied to other Macs remain valid until AWS expires or revokes them.")
+        alert.informativeText = scoped("This stops sharing this AWS access from This Mac and removes the profile names TerminalDB added for it. Their original settings are restored when safe. Other AWS profiles stay unchanged. Temporary credentials already copied to other Macs remain valid until AWS expires or revokes them.")
         alert.addButton(withTitle: source ? "Stop Sharing" : "Remove Profile"); alert.addButton(withTitle: "Cancel")
         guard let ownerWindow else { return }
         alert.beginSheetModal(for: ownerWindow) { [weak self] response in
@@ -3115,7 +3309,8 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         host.request(operation, payload: payload as NSDictionary) { [weak self] result in
             guard let self, self.lifecycle == generation, self.clientMatchesWorkstation else { return }; self.pending = false; self.rowsSignature = ""
             self.applyActionResult(operation, result: result)
-            if operation == "aws.signIn.start", self.chainCurrent != nil, result["error"] != nil || result["accepted"] as? Bool == false { self.chainFailed = true }
+            // A refused start does not hold up the rest of a Sign In to All run.
+            if operation == "aws.signIn.start", self.chainRuns, !self.chain.currentID.isEmpty, result["error"] != nil || result["accepted"] as? Bool == false { self.chain.skipCurrent() }
             self.render()
             if self.isLocalWorkstation && self.agent.connected && !["aws.check", "aws.refresh", "aws.session.configure", "aws.signIn.start"].contains(operation) { self.agent.request("aws.sync.now", payload: [:]) { _ in } }
             self.refresh()
@@ -3269,7 +3464,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
     // Not held back by a status refresh or by another request.
     @objc private func cancelSignIn() {
         guard canCancelSignIn else { return }
-        endChain()
+        chain.cancel()
         if let requestForTesting { requestForTesting("aws.signIn.cancel", [:]); return }
         status.stringValue = "Canceling the AWS sign-in…"
         let generation = lifecycle

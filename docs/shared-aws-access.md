@@ -193,7 +193,7 @@ issued keeps working until it expires. For a console sign-in, and for an SSO
 sign-in defined by a start URL without a session name, **Reauthenticate**
 signs in again in the browser without ending anything first.
 
-**Cancel** stops a browser sign-in in progress. A cancelled sign-in does not
+**Cancel** stops a browser sign-in in progress. A canceled sign-in does not
 discard still-valid access.
 
 An SSO sign-in's profiles are collapsed under its header. Click the profile
@@ -370,7 +370,7 @@ setup.
    The sheet reads **Complete the Sign-In** while it waits. Complete the
    sign-in in your browser. If AWS refuses the sign-in at once, the sheet says
    why within a few seconds and returns to the form with what you typed.
-   **Cancel** stops the sign-in. If the sign-in could not be cancelled, the
+   **Cancel** stops the sign-in. If the sign-in could not be canceled, the
    sheet offers **Try to Cancel Again** and **Stop Waiting**. If the sign-in
    was saved but signing in could not start, the sheet says that the sign-in
    is saved and why signing in did not start. **Continue** then only starts
