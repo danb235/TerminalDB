@@ -628,6 +628,18 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         beginProfileEdit(profileID)
     }
 
+    // For a row that stands for one configured name: edits exactly that name, without the chooser.
+    func editProfile(profileID: String, name: String) {
+        guard ready() else { return }
+        beginProfileEdit(profileID, name: name)
+    }
+
+    // Deletes exactly that name, without the chooser.
+    func deleteProfile(profileID: String, name: String) {
+        guard ready(), !deleting else { return }
+        confirmProfileDelete(profileID, name: name)
+    }
+
     func deleteProfile(profileID: String) {
         guard ready(), !deleting else { return }
         confirmProfileDelete(profileID)
@@ -722,13 +734,8 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
     }
 
     private func sendDelete(_ operation: String, _ payload: [String: Any], failure: String) {
-        guard host.canMutate() else {
-            alert(failure + " yet", "TerminalDB is finishing another AWS change or updating its AWS status. Nothing was removed.",
-                  buttons: ["Try Again", "Cancel"]) { [weak self] choice in
-                if choice == 0 { self?.sendDelete(operation, payload, failure: failure) }
-            }
-            return
-        }
+        // No check of the host's state here: the host queues a request while it
+        // is busy, and answers with an error when it cannot send it.
         deleting = true
         host.send(operation, payload) { [weak self] result in
             guard let self else { return }
@@ -1548,14 +1555,26 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
         }
     }
 
-    private func beginProfileEdit(_ profileID: String) {
-        guard let row = AWSProfilePresentation.rows(catalog: host.catalog()).first(where: { $0.id == profileID }) else { return }
+    private func missing(_ name: String) {
+        alert("“" + name + "” is no longer on this Mac", "This profile is not in the AWS configuration on this Mac any more. Nothing was changed.")
+    }
+
+    private func beginProfileEdit(_ profileID: String, name: String? = nil) {
+        guard let row = AWSProfilePresentation.rows(catalog: host.catalog()).first(where: { $0.id == profileID }) else {
+            if let name { missing(name) }
+            return
+        }
         guard row.hasLocalProfile, !row.isInstalled else {
             alert("“" + row.name + "” can’t be edited on this Mac",
                   row.isInstalled ? "This profile uses access shared from another Mac, so TerminalDB manages its settings. Edit the profile on the Mac that shares it."
                                   : "This profile is not in the AWS configuration on this Mac."); return
         }
-        reset(); profileAliases = aliases(row)
+        var choices = aliases(row)
+        if let name {
+            choices = choices.filter { $0.name == name }
+            guard !choices.isEmpty else { missing(name); return }
+        }
+        reset(); profileAliases = choices
         aliasPopup.removeAllItems(); aliasPopup.addItems(withTitles: profileAliases.map(\.name))
         loadAlias(0)
         show(.editProfile); guard present() else { return }
@@ -1677,10 +1696,17 @@ final class AWSProfileEditor: NSObject, NSTextFieldDelegate, NSComboBoxDelegate,
 
     // MARK: Delete a profile
 
-    private func confirmProfileDelete(_ profileID: String) {
+    private func confirmProfileDelete(_ profileID: String, name: String? = nil) {
         let catalog = host.catalog()
-        guard let row = AWSProfilePresentation.rows(catalog: catalog).first(where: { $0.id == profileID }) else { return }
-        let names = row.installedNames.isEmpty ? row.localNames : Array(Set(row.installedNames + row.localNames)).sorted()
+        guard let row = AWSProfilePresentation.rows(catalog: catalog).first(where: { $0.id == profileID }) else {
+            if let name { missing(name) }
+            return
+        }
+        var names = row.installedNames.isEmpty ? row.localNames : Array(Set(row.installedNames + row.localNames)).sorted()
+        if let name {
+            guard names.contains(name) else { missing(name); return }
+            names = [name]
+        }
         guard let first = names.first else {
             alert("“" + row.name + "” is not on this Mac", "This profile is offered by another Mac and has not been added to the AWS configuration on this Mac, so there is nothing to delete."); return
         }

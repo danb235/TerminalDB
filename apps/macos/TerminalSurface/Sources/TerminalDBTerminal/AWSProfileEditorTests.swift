@@ -640,16 +640,34 @@ public final class TDBAWSProfileEditorTests: NSObject {
             fixture.release("aws.console.add", ["accepted": true, "signInAttempt": attempt, "profileName": "sandbox"])
             try check(same(fixture.last("aws.signIn.cancel"), ["signInAttempt": attempt]) && fixture.changed == 1, "a start that lands after the sheet closed is cancelled and the panel refreshed")
 
-            // A confirmed removal is never dropped silently.
+            // A confirmed removal always goes to the host, which queues it while it is busy.
             fixture = AWSProfileEditorFixture(catalog: base); editor = fixture.editor
             fixture.editor.alertForTesting = { request in
-                fixture.alerts.append(request)
-                if request.buttons.first == "Delete Profile" { fixture.canMutate = false }
-                if request.buttons.first == "Try Again" { fixture.canMutate = true }
+                fixture.alerts.append(request); fixture.canMutate = false
                 return 0
             }
             editor.deleteProfile(profileID: engineering.id)
-            try check(fixture.alerts.count == 2 && fixture.alerts[1].buttons == ["Try Again", "Cancel"] && fixture.alerts[1].text.contains("Nothing was removed") && fixture.count("aws.profile.delete") == 1 && fixture.changed == 1, "a busy panel is explained and the removal can be retried")
+            try check(fixture.alerts.count == 1 && fixture.count("aws.profile.delete") == 1 && fixture.changed == 1, "a confirmed removal is sent even when the host became busy meanwhile")
+            fixture.canMutate = true; fixture.replies["aws.profile.delete"] = ["error": "AWS Access did not become ready in time. Try again."]
+            editor.deleteProfile(profileID: production.id)
+            try check(fixture.alerts.count == 3 && fixture.alerts[2].title == "The profile could not be deleted" && fixture.alerts[2].text == "AWS Access did not become ready in time. Try again." && fixture.alerts[2].buttons == ["OK"] && fixture.changed == 1, "only a real error reply is reported")
+
+            // A row that stands for one configured name edits and deletes exactly that name.
+            fixture = AWSProfileEditorFixture(catalog: twin); editor = fixture.editor
+            fixture.setSignIn(sessionID) { $0["state"] = "signedOut" }
+            editor.editProfile(profileID: engineering.id, name: "engineering")
+            guard let named = editor.sheet?.contentView else { return false }
+            try check(editor.step == .editProfile && editor.profileOriginal?.name == "engineering" && editor.profileNameField.stringValue == "engineering" && editor.profileRegionBox.stringValue == "us-west-2" && !allSubviews(named).contains(editor.aliasPopup), "the named profile opens without the chooser")
+            fixture.type(editor.profileRegionBox, "eu-north-1"); editor.primaryClicked(nil)
+            try check(same(fixture.last("aws.profile.update"), ["profileId": engineering.id, "name": "engineering", "changes": ["region": "eu-north-1"]]), "the named profile is the one updated")
+            editor.deleteProfile(profileID: engineering.id, name: "eng-alias")
+            try check(fixture.alerts.last?.title == "Delete the profile “eng-alias”?" && fixture.alerts.last?.accessory == nil && same(fixture.last("aws.profile.delete"), ["profileId": engineering.id, "name": "eng-alias"]), "the named profile is deleted without the chooser")
+            let namedSent = fixture.sent.count, namedSheets = fixture.sheets.count
+            editor.editProfile(profileID: engineering.id, name: "gone"); editor.deleteProfile(profileID: engineering.id, name: "gone")
+            try check(fixture.sent.count == namedSent && fixture.sheets.count == namedSheets && fixture.alerts.suffix(2).allSatisfy { $0.title == "“gone” is no longer on this Mac" }, "a name that is no longer configured is explained and nothing is sent")
+            editor.editProfile(profileID: engineering.id)
+            try check(editor.aliasPopup.itemTitles == ["eng-alias", "engineering"], "the entry point without a name still offers the chooser")
+            editor.close()
 
             // An edit that stops sharing says so before Save.
             fixture = AWSProfileEditorFixture(catalog: base); editor = fixture.editor
