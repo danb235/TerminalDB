@@ -308,8 +308,14 @@ final class AWSEditorNameField: NSTextField {
         let typed: String = currentEditor()?.string ?? stringValue
         measure.stringValue = typed.isEmpty ? "x" : typed
         let width: CGFloat = bounds.width > 1 ? bounds.width : wrapWidth
-        let needed: NSSize = measure.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 10_000))
-        return ceil(needed.height)
+        // Measured a little narrower than the field: on macOS 15 and earlier the
+        // cell reports lines up to four points wider than its bounds, so the text
+        // it draws can wrap sooner than the full width suggests. Spare height is
+        // harmless; a missing line is not.
+        let narrower: CGFloat = max(40, width - 6)
+        let needed: NSSize = measure.cellSize(forBounds: NSRect(x: 0, y: 0, width: narrower, height: 10_000))
+        let full: NSSize = measure.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 10_000))
+        return ceil(max(needed.height, full.height))
     }
     private var measuredWidth: CGFloat = -1
     override var font: NSFont? { didSet { if wrapsWholeValue { invalidateIntrinsicContentSize() } } }
