@@ -167,6 +167,7 @@ enum AWSStatusTests {
                                 "expectedEnd": now.timeIntervalSince1970 + 3000, "duration": 3600.0, "durationSource": "learned",
                                 "canRestart": true, "clientSecret": "tdb-test-must-not-enter-status"]]
         full["configWritable"] = false
+        full["phase"] = "AWS sign-in did not finish. Try Sign In again."; full["phaseNeedsAttention"] = true
         full["configBackupDirectory"] = "/Users/fixture/Library/Application Support/TerminalDB/aws-profiles/backups"
         full["configIssue"] = "The AWS configuration folder is read-only."
         full["pendingSignIn"] = ["id": sessionID, "kind": "console", "name": "new-console", "attempt": "00000000-0000-4000-8000-000000000001", "dpopKey": "tdb-test-must-not-enter-status"]
@@ -200,6 +201,17 @@ enum AWSStatusTests {
         try check(cachedSessions[0]["expectedEnd"] as? Double == now.timeIntervalSince1970 + 3000 && cachedSessions[0]["canRestart"] as? Bool == true)
         try check(cachedSessions[0]["profileIds"] as? [String] == [native.id] && cachedSessions[0]["clientSecret"] == nil)
         try check(cached["configWritable"] as? Bool == false && cached["configIssue"] as? String == "The AWS configuration folder is read-only.")
+        // What the service says about its own sentence survives the cache,
+        // as a boolean. Anything else is dropped, not guessed at.
+        try check(cached["phaseNeedsAttention"] as? Bool == true && cached["phase"] as? String == "AWS sign-in did not finish. Try Sign In again.")
+        for (sent, expected) in [(false, false), ("true", nil), (1, nil), (NSNull(), nil)] as [(Any, Bool?)] {
+            var flagged = full; flagged["phaseNeedsAttention"] = sent; flagged["phase"] = "Complete AWS sign-in in your browser on this Mac."
+            let flagCache = SharedAWSStatusCache()
+            try check(flagCache.replace(flagged, ticket: flagCache.ticket(), now: now))
+            let flagCatalog = flagCache.envelope(now: now)["catalog"] as? [String: Any] ?? [:]
+            try check(flagCatalog["phaseNeedsAttention"] as? Bool == expected && flagCatalog["phase"] as? String == "Complete AWS sign-in in your browser on this Mac.")
+            try check(expected != nil || flagCatalog["phaseNeedsAttention"] == nil)
+        }
         // The backups folder survives the cache, so the windows that read
         // only the cached status can show it. Anything that is not a plain
         // absolute path is dropped.
@@ -224,6 +236,7 @@ enum AWSStatusTests {
         try check(cache.replace(catalog, ticket: cache.ticket(), now: now))
         let olderCatalog = cache.envelope(now: now)["catalog"] as? [String: Any] ?? [:]
         try check(olderCatalog["signIns"] == nil && olderCatalog["configWritable"] == nil && olderCatalog["configIssue"] == nil)
+        try check(olderCatalog["phaseNeedsAttention"] == nil)
 
         var lease = PeerControlLease()
         let generation = lease.acquire("paired-viewer")

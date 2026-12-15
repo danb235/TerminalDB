@@ -359,7 +359,12 @@ final class SharedAWSService {
     // A sentence about the last sign-in attempt. `phaseSubject` is the
     // sign-in a success message is about: the message goes when that
     // sign-in is no longer signed in.
-    private var phase = "" { didSet { phaseSubject = nil } }
+    // `phaseNeedsAttention` says whether the sentence reports a failure or
+    // something the person must act on, so no window has to guess from its
+    // words. Progress and success do not. Both are set together, by `say`.
+    private var phase = "" { didSet { phaseSubject = nil; phaseNeedsAttention = false } }
+    private var phaseNeedsAttention = false
+    private func say(_ text: String, attention: Bool) { phase = text; phaseNeedsAttention = attention && !text.isEmpty }
     private var phaseSubject: String?
     private var localEndWatched: Double?
     private var sourceStatus: [String: String] = [:]
@@ -448,7 +453,7 @@ final class SharedAWSService {
                 if self.signInProfile == nil && ["aws.source.enable", "aws.share", "aws.use", "aws.remove", "aws.refresh", "aws.check", "aws.session.configure",
                                                  "aws.signIn.save", "aws.signIn.delete", "aws.profile.add", "aws.profile.update", "aws.profile.delete",
                                                  "aws.sso.directory"].contains(operation) && payload["manual"] as? Bool != false {
-                    self.phase = ""
+                    self.say("", attention: false)
                 }
                 switch operation {
                 case "aws.catalog": reply(try self.snapshotCatalog())
@@ -621,7 +626,7 @@ final class SharedAWSService {
                     }
                     let kept = self.cachedAccessClause(profileID: self.signInProfile, sessionKey: self.signInSessionKey)
                     self.cancelSignIn()
-                    self.phase = "AWS sign-in cancelled." + kept; self.notify(); reply(["accepted": true])
+                    self.say("AWS sign-in cancelled." + kept, attention: false); self.notify(); reply(["accepted": true])
                 case "aws.refresh":
                     if let id = payload["profileId"] as? String {
                         guard let source = self.document.sources[id] else { throw PeerFailure("Sign in on this Mac to renew this AWS profile.") }
@@ -929,7 +934,7 @@ final class SharedAWSService {
         signInProfile = context.id; signInAttempt = context.attempt; signInSessionKey = context.sessionKey
         pendingLogin = context.pendingLogin
         if restart && !context.missingBefore {
-            phase = Self.restartPhase
+            say(Self.restartPhase, attention: false)
             notify()
             beginRestart(context)
         } else {
@@ -966,7 +971,7 @@ final class SharedAWSService {
         let key = context.key
         let command = SharedAWSCommand(queue: queue)
         jobs[key] = command
-        phase = context.session != nil ? "Complete AWS sign-in in your browser. This signs in all profiles using this SSO session on this Mac." : "Complete AWS sign-in in your browser on this Mac."
+        say(context.session != nil ? "Complete AWS sign-in in your browser. This signs in all profiles using this SSO session on this Mac." : "Complete AWS sign-in in your browser on this Mac.", attention: false)
         notify()
         do {
             try command.start(executable: context.executable, arguments: context.arguments,
@@ -978,7 +983,7 @@ final class SharedAWSService {
                 switch result {
                 case .success: self.finishSignIn(context, fresh: fresh)
                 case .failure:
-                    self.phase = "AWS sign-in did not finish. Try Sign In again." + self.cachedAccessClause(profileID: context.profile?.id, sessionKey: context.sessionKey)
+                    self.say("AWS sign-in did not finish. Try Sign In again." + self.cachedAccessClause(profileID: context.profile?.id, sessionKey: context.sessionKey), attention: true)
                 }
                 self.notify()
             }
@@ -1001,12 +1006,12 @@ final class SharedAWSService {
             do {
                 let added = try configuration.completePendingLogin(pending.file, name: pending.name, region: pending.region)
                 recordLoginStart(added.id)
-                phase = "Signed in. The profile \(pending.name) was added."
+                say("Signed in. The profile \(pending.name) was added.", attention: false)
                 phaseSubject = added.id
                 signInStates[added.id] = "signedIn"
                 enqueueAccessChecks([added.id], force: true)
             } catch {
-                phase = (error as? PeerFailure)?.message ?? "AWS sign-in finished, but the profile could not be added. Try again."
+                say((error as? PeerFailure)?.message ?? "AWS sign-in finished, but the profile could not be added. Try again.", attention: true)
             }
             return
         }
@@ -1053,14 +1058,14 @@ final class SharedAWSService {
             try save()
             if context.session != nil {
                 if authenticationState == "current" {
-                    phase = "SSO session signed in. Its profiles can renew access on this Mac."
+                    say("SSO session signed in. Its profiles can renew access on this Mac.", attention: false)
                 } else if authenticationState == "expired" || authenticationState == "missing" {
-                    phase = "AWS sign-in finished, but this SSO session still needs sign-in. Choose Sign In again." + cachedAccessClause(profileID: profile?.id, sessionKey: sessionKey)
+                    say("AWS sign-in finished, but this SSO session still needs sign-in. Choose Sign In again." + cachedAccessClause(profileID: profile?.id, sessionKey: sessionKey), attention: true)
                 } else {
-                    phase = "AWS sign-in finished, but its SSO status could not be verified. Check the session status before relying on renewal."
+                    say("AWS sign-in finished, but its SSO status could not be verified. Check the session status before relying on renewal.", attention: true)
                 }
             } else {
-                phase = related.isEmpty ? "Signed in." : "Signed in. Your approved Macs receive renewed credentials when connected."
+                say(related.isEmpty ? "Signed in." : "Signed in. Your approved Macs receive renewed credentials when connected.", attention: false)
             }
             if signedIn { phaseSubject = sessionKey ?? profile?.id }
             refreshSignedInSources(related, generation: context.renewalGeneration)
@@ -1068,7 +1073,7 @@ final class SharedAWSService {
             // sharing it. Sources were just renewed above.
             if signedIn { enqueueAccessChecks(members.map(\.id).filter { !related.contains($0) }, force: true) }
         } catch {
-            phase = "AWS sign-in finished locally, but sharing could not be saved. Open AWS Access and try again."
+            say("AWS sign-in finished locally, but sharing could not be saved. Open AWS Access and try again.", attention: true)
         }
     }
 
@@ -1095,7 +1100,7 @@ final class SharedAWSService {
             guard signInAttempt == context.attempt else { return }
             do { try launchLogin(context, fresh: restarted || endedDuringRestart || context.endedBefore || context.missingBefore) }
             catch {
-                phase = "AWS sign-in did not finish. Try Sign In again." + cachedAccessClause(profileID: context.profile?.id, sessionKey: context.sessionKey)
+                say("AWS sign-in did not finish. Try Sign In again." + cachedAccessClause(profileID: context.profile?.id, sessionKey: context.sessionKey), attention: true)
                 notify()
             }
         }
@@ -1308,7 +1313,7 @@ final class SharedAWSService {
         var result: [String: Any] = ["profiles": profiles, "accounts": accounts, "installed": installed,
                 "configuredProfileIDs": Array(Set(try configuration.discover().map(\.id))).sorted(),
                 "localProfileNames": try configuration.configuredNames(),
-                "phase": phase, "sourceStatus": sourceStatus, "signInProfile": signInProfile ?? "", "signInAttempt": signInAttempt ?? "",
+                "phase": phase, "phaseNeedsAttention": phaseNeedsAttention, "sourceStatus": sourceStatus, "signInProfile": signInProfile ?? "", "signInAttempt": signInAttempt ?? "",
                 "signInProfiles": Array(Set(local.filter { isSigningIn($0) }.map(\.id))).sorted(),
                 "authentication": authentication,
                 "ssoSessions": ssoSessionCatalog(signIns),
@@ -1491,7 +1496,7 @@ final class SharedAWSService {
             enqueueAccessChecks(item.profiles.map(\.id), force: true)
         }
         signInStates = states
-        if let phaseSubject, states[phaseSubject] != "signedIn" { phase = "" }
+        if let phaseSubject, states[phaseSubject] != "signedIn" { say("", attention: false) }
     }
     // A console login refreshed after its confirmed end means the user ran
     // `aws login` again, as `reconcileSessions` notices `aws sso login`. The
@@ -1657,7 +1662,7 @@ final class SharedAWSService {
             do { try configuration.restore(installation) }
             catch { complete = false }
         }
-        if signInProfile == nil { phase = "" }
+        if signInProfile == nil { say("", attention: false) }
         return complete
     }
     // After the configuration changed, a source keeps publishing under a
@@ -3564,6 +3569,7 @@ enum SharedAWSServiceTests {
         try check(webEntry["durationSource"] as? String == "default" && webEntry["duration"] as? Double == 43_200 && SharedAWSSessionRecord.consoleDefaultDuration == 43_200)
         try check(same(webEntry["start"], ["profileId": web, "enroll": false]))
         try check(initial["configWritable"] as? Bool == true && initial["configIssue"] as? String == "" && initial["pendingSignIn"] == nil)
+        try check(initial["phase"] as? String == "" && initial["phaseNeedsAttention"] as? Bool == false)
         // The folder of copies kept before each edit is named, and is there
         // to be shown before any edit has been made.
         let backupFolder = root.appendingPathComponent("aws-profiles/backups")
@@ -4250,10 +4256,11 @@ enum SharedAWSServiceTests {
         // said is not left standing either.
         try check(try request("aws.signIn.start", ["ssoSession": "fresh"])["accepted"] as? Bool == true)
         let freshSignedIn = try waitFor { $0["signInAttempt"] as? String == "" && signIn($0, "fresh")["state"] as? String == "signedIn" }
-        try check((freshSignedIn["phase"] as? String)?.hasPrefix("SSO session signed in.") == true)
+        try check((freshSignedIn["phase"] as? String)?.hasPrefix("SSO session signed in.") == true && freshSignedIn["phaseNeedsAttention"] as? Bool == false)
         try check((try request("aws.catalog")["phase"] as? String)?.hasPrefix("SSO session signed in.") == true)
         let regionChanged = try request("aws.signIn.save", ["id": moved["signInId"] as? String ?? "", "name": "fresh", "startURL": "https://moved.awsapps.com/start", "region": "us-west-1"])
         try check(regionChanged["error"] == nil && signIn(regionChanged, "fresh")["state"] as? String == "signedOut" && signIn(regionChanged, "fresh")["region"] as? String == "us-west-1")
+        try check(regionChanged["phase"] as? String == "" && regionChanged["phaseNeedsAttention"] as? Bool == false)
         try check(signIn(regionChanged, "fresh")["signedInAt"] == nil && regionChanged["phase"] as? String == "" && files.fileExists(atPath: cacheFile("fresh").path))
         try check(same(signIn(regionChanged, "fresh")["start"], ["ssoSession": "fresh"]))
         try check(try request("aws.signIn.start", ["ssoSession": "fresh"])["accepted"] as? Bool == true)
@@ -4312,6 +4319,16 @@ enum SharedAWSServiceTests {
         try check(try request("aws.signIn.start", ["ssoSession": "seen late"])["accepted"] as? Bool == true)
         let lateFailed = try waitFor { $0["signInAttempt"] as? String == "" && ($0["phase"] as? String)?.contains("did not finish") == true }
         try check(lateFailed["phase"] as? String == "AWS sign-in did not finish. Try Sign In again.")
+        // The service says that this sentence is a problem. No window
+        // has to read its words. The cached status says the same.
+        try check(lateFailed["phaseNeedsAttention"] as? Bool == true)
+        var statusPhase: [String: Any] = [:]
+        let statusPhaseDeadline = Date().addingTimeInterval(5)
+        while statusPhase["phaseNeedsAttention"] as? Bool != true && Date() < statusPhaseDeadline {
+            statusPhase = service.status()["catalog"] as? [String: Any] ?? [:]
+            if statusPhase["phaseNeedsAttention"] as? Bool != true { settle(0.05) }
+        }
+        try check(statusPhase["phaseNeedsAttention"] as? Bool == true && statusPhase["phase"] as? String == lateFailed["phase"] as? String)
         try check(signIn(lateFailed, "seen late")["signedInAt"] as? Double == lateAgain["signedInAt"] as? Double)
         // A profile with access already issued keeps it, and is told so.
         let holder = profileIDs(lateFailed).first { state(lateFailed, $0.value) == "ready" && $0.key != "web console" }
@@ -4319,6 +4336,7 @@ enum SharedAWSServiceTests {
         try check(try request("aws.signIn.start", ["profileId": holder?.value ?? "", "enroll": false])["accepted"] as? Bool == true)
         let holderFailed = try waitFor { $0["signInAttempt"] as? String == "" && ($0["phase"] as? String)?.contains("did not finish") == true && $0["phase"] as? String != lateFailed["phase"] as? String }
         try check(holderFailed["phase"] as? String == "AWS sign-in did not finish. Try Sign In again. Existing cached profile access is kept until it expires.")
+        try check(holderFailed["phaseNeedsAttention"] as? Bool == true)
         try files.removeItem(at: root.appendingPathComponent("signin-fail"))
         try check(try request("aws.signIn.delete", ["id": unknownSaved["signInId"] as? String ?? ""])["error"] == nil)
         let urlChanged = try request("aws.signIn.save", ["id": regionChanged["signInId"] as? String ?? "", "name": "fresh", "startURL": "https://moved-again.awsapps.com/start", "region": "us-west-1"])
@@ -4341,6 +4359,8 @@ enum SharedAWSServiceTests {
         let consoleDuring = try request("aws.catalog")
         let pending = consoleDuring["pendingSignIn"] as? [String: Any] ?? [:]
         try check(pending["kind"] as? String == "console" && pending["name"] as? String == "console new" && pending["attempt"] as? String == consoleStart["signInAttempt"] as? String)
+        // Waiting on the browser is progress, not a problem.
+        try check((consoleDuring["phase"] as? String)?.hasPrefix("Complete AWS sign-in in your browser") == true && consoleDuring["phaseNeedsAttention"] as? Bool == false)
         try check(pending["id"] as? String == consoleDuring["signInProfile"] as? String && (pending["id"] as? String)?.count == 64 && pending.count == 4)
         try check(try text() == beforeConsole && profileIDs(consoleDuring)["console new"] == nil && (try pendingFiles()).count == 1)
         // It is listed with the other sign-ins while the browser is open, so
@@ -4393,14 +4413,14 @@ enum SharedAWSServiceTests {
         try check(afterCancel["pendingSignIn"] == nil && afterCancel["signInProfile"] as? String == "" && profileIDs(afterCancel)["console cancelled"] == nil)
         try check(pendingEntries(afterCancel).isEmpty && titles(afterCancel) == titles(consoleAdded))
         // The note about the cancelled sign-in does not outlive the next action.
-        try check(afterCancel["phase"] as? String == "AWS sign-in cancelled.")
+        try check(afterCancel["phase"] as? String == "AWS sign-in cancelled." && afterCancel["phaseNeedsAttention"] as? Bool == false)
         try check(try request("aws.session.configure", ["ssoSessionId": consoleID])["phase"] as? String == "")
         try check(try request("aws.catalog")["phase"] as? String == "")
         try check(try text() == afterConsole && (try pendingFiles()).isEmpty)
         try Data("1".utf8).write(to: root.appendingPathComponent("signin-fail"))
         try check(try request("aws.console.add", ["name": "console failed", "region": "us-east-1"])["accepted"] as? Bool == true)
         let afterFailure = try waitFor { $0["signInProfile"] as? String == "" }
-        try check(afterFailure["phase"] as? String == "AWS sign-in did not finish. Try Sign In again.")
+        try check(afterFailure["phase"] as? String == "AWS sign-in did not finish. Try Sign In again." && afterFailure["phaseNeedsAttention"] as? Bool == true)
         try check(afterFailure["pendingSignIn"] == nil && pendingEntries(afterFailure).isEmpty && titles(afterFailure) == titles(consoleAdded))
         try files.removeItem(at: root.appendingPathComponent("signin-fail"))
         try check(try text() == afterConsole && (try pendingFiles()).isEmpty && profileIDs(try request("aws.catalog"))["console failed"] == nil)

@@ -249,6 +249,8 @@ final class SharedAWSStatusCache {
         }
         if let pending = raw["pendingSignIn"] as? [String: Any] { safe["pendingSignIn"] = typed(pending, strings: ["id", "kind", "name", "attempt"]) }
         safe["configWritable"] = flag(raw["configWritable"])
+        // Whether the phase sentence reports a problem. A boolean or nothing.
+        safe["phaseNeedsAttention"] = flag(raw["phaseNeedsAttention"])
         // The folder of copies kept before each edit, for this Mac's own windows.
         if let backups = text(raw["configBackupDirectory"], limit: 4096), backups.hasPrefix("/"),
            !backups.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) { safe["configBackupDirectory"] = backups }
