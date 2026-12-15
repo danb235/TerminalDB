@@ -528,24 +528,26 @@ public final class TDBAWSFooterPopoverTests: NSObject {
         // Ending soon: the state line draws attention, seconds in the last ten minutes.
         let ending = [signIn("company-sso", left: 20 * 60), signIn("console-admin", left: 581, estimate: false, restart: false), signIn("data-sso", left: 6 * 3600)]
         controller = popover(ending); wire(controller)
-        try check(controller.rows[0].state.stringValue.hasPrefix("20 min left · until about ") && controller.rows[0].state.textColor == .systemOrange &&
-                  controller.rows[1].state.stringValue.hasPrefix("9:41 left · until ") && controller.rows[2].state.textColor == .secondaryLabelColor, "rows that end soon stand out")
+        try check(controller.rows.map(\.name.stringValue) == ["console-admin", "company-sso", "data-sso"], "the sign-in that ends soonest leads, and the healthy one is last")
+        try check(controller.rows[1].state.stringValue.hasPrefix("20 min left · until about ") && controller.rows[1].state.textColor == .systemOrange &&
+                  controller.rows[0].state.stringValue.hasPrefix("9:41 left · until ") && controller.rows[2].state.textColor == .secondaryLabelColor, "rows that end soon stand out")
         controller.focusFirstNeedingAction()
-        try check(controller.focusedKey == "row:id-company-sso", "a sign-in that is about to end gets the focus")
+        try check(controller.focusedKey == "row:id-console-admin", "the sign-in that ends soonest gets the focus")
         snapshot(controller, "ending-soon")
 
         // Ended: Sign In buttons, Sign In to All for two or more, focus on the first.
         let ended = [signIn("data-sso", left: 6 * 3600), signIn("company-sso", state: "signedOut", ended: -600), signIn("console-admin", left: -30, restart: false)]
         controller = popover(ended); wire(controller)
-        try check(controller.rows.map { $0.button?.title ?? "" } == ["Reauthenticate", "Sign In", "Sign In"], "ended rows offer Sign In")
-        try check(controller.rows[1].state.stringValue.hasPrefix("Signed out · ended ") && controller.rows[2].state.stringValue.hasPrefix("May have ended · about "), "ended state lines")
+        try check(controller.rows.map(\.name.stringValue) == ["company-sso", "console-admin", "data-sso"], "sign-ins that need a sign-in are listed above the healthy one")
+        try check(controller.rows.map { $0.button?.title ?? "" } == ["Sign In", "Sign In", "Reauthenticate"], "ended rows offer Sign In")
+        try check(controller.rows[0].state.stringValue.hasPrefix("Signed out · ended ") && controller.rows[1].state.stringValue.hasPrefix("May have ended · about "), "ended state lines")
         try check(controller.signInAll?.title == "Sign In to All (2)" && controller.signInAll?.isEnabled == true, "Sign In to All appears for two")
         controller.focusFirstNeedingAction()
         try check(controller.focusedKey == "row:id-company-sso", "the first sign-in that needs a sign-in has the focus")
         try check(controller.handleKey(code: 36, shift: false) && operations.last?.2 == "id-company-sso" && operations.last?.1["restart"] == nil, "Return signs in to it")
         controller.signInAll?.performClick(nil)
         try check(allRequests == 1, "Sign In to All reports")
-        try check(controller.controls.map(\.key) == ["row:id-data-sso", "row:id-company-sso", "row:id-console-admin", "all", "reminders", "manage"], "the keyboard order follows the layout")
+        try check(controller.controls.map(\.key) == ["row:id-company-sso", "row:id-console-admin", "row:id-data-sso", "all", "reminders", "manage"], "the keyboard order follows the layout")
         snapshot(controller, "ended")
         try check(popover([ended[0], ended[1]]).signInAll == nil, "one sign-in to renew needs no Sign In to All")
 
@@ -554,7 +556,8 @@ public final class TDBAWSFooterPopoverTests: NSObject {
         signing[1]["state"] = "signingIn"
         controller = popover(signing, waiting: ["id-console-admin"]); wire(controller)
         try check(controller.rows[1].state.stringValue == "Signing in…" && controller.rows[1].button?.title == "Cancel" && controller.rows[1].button?.isEnabled == true, "the running sign-in can be cancelled")
-        try check(controller.rows[2].state.stringValue == "Waiting to sign in…" && controller.rows[2].button?.isEnabled == false && controller.rows[0].button?.isEnabled == false, "the others wait")
+        try check(controller.rows.map(\.name.stringValue) == ["console-admin", "company-sso", "data-sso"], "a sign-in still to do leads the one in progress")
+        try check(controller.rows[0].state.stringValue == "Waiting to sign in…" && controller.rows[0].button?.isEnabled == false && controller.rows[2].button?.isEnabled == false, "the others wait")
         controller.rows[1].button?.performClick(nil)
         try check(operations.last?.0 == "aws.signIn.cancel" && operations.last?.1["signInAttempt"] as? String == "00000000-0000-4000-8000-000000000001", "Cancel names the running attempt")
         try check(controller.controls.map(\.key) == ["row:id-company-sso", "reminders", "manage"], "disabled buttons are skipped by the keyboard")
@@ -564,15 +567,16 @@ public final class TDBAWSFooterPopoverTests: NSObject {
         // The same controller follows the state when the sign-in finishes.
         signing[1] = signIn("company-sso", left: 8 * 3600)
         controller.apply(footer: footer(signing), scope: "This Mac", local: true, waiting: [], remindersEnabled: true)
-        try check(controller.rows[1].button?.title == "Reauthenticate" && controller.rows[1].state.stringValue.hasPrefix("8 h left") && controller.signInAll == nil &&
-                  controller.rows[2].button?.isEnabled == true, "the popover follows a finished sign-in")
+        try check(controller.rows.map(\.name.stringValue) == ["console-admin", "data-sso", "company-sso"] && controller.rows[2].button?.title == "Reauthenticate" &&
+                  controller.rows[2].state.stringValue.hasPrefix("8 h left") && controller.signInAll == nil &&
+                  controller.rows[0].button?.isEnabled == true, "the popover follows a finished sign-in, which moves below the others")
 
         // Sign-ins never used on this Mac come last, under a quiet heading.
         let mixed = [signIn("unused-sso", state: "signedOut", used: false), signIn("company-sso", left: 8 * 3600), signIn("spare-sso", state: "signedOut", used: false)]
         controller = popover(mixed)
-        try check(controller.rows.map(\.name.stringValue) == ["company-sso", "unused-sso", "spare-sso"] && labels(controller.view, "aws-footer-group") == ["Not signed in"], "unused sign-ins are grouped after the others")
+        try check(controller.rows.map(\.name.stringValue) == ["company-sso", "spare-sso", "unused-sso"] && labels(controller.view, "aws-footer-group") == ["Not signed in"], "unused sign-ins are grouped after the others")
         try check(controller.rows[1].state.isHidden && controller.rows[1].button?.title == "Sign In" && controller.signInAll == nil &&
-                  controller.rows[1].view.accessibilityLabel() == "unused-sso, not signed in", "unused rows are quiet")
+                  controller.rows[1].view.accessibilityLabel() == "spare-sso, not signed in", "unused rows are quiet")
         controller = popover([mixed[0], mixed[2]])
         try check(labels(controller.view, "aws-footer-group").isEmpty && controller.rows[0].state.stringValue == "Not signed in" && controller.signInAll?.title == "Sign In to All (2)", "with nothing signed in the rows are listed plainly")
         snapshot(controller, "not-signed-in")

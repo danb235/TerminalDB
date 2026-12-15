@@ -170,10 +170,23 @@ public final class TDBAWSFooterPresentation: NSObject {
             sooner(last + reminderWindow - clock + 1, &refresh)
         }
 
-        // One popover row per sign-in. Sign-ins never used on this Mac follow
-        // the others as a quiet group, unless there are no others.
+        // One popover row per sign-in, the ones that need the person first:
+        // signed out or ended, then a sign-in in progress, then those in their
+        // last hour, soonest first. Healthy sign-ins follow by time left, and
+        // sign-ins never used on this Mac come last as a quiet group, unless
+        // there are no others. Equal rows are ordered by name.
         let grouped = phases.contains { $0 != .never }
+        func rank(_ index: Int) -> (Int, Int) {
+            switch phases[index] {
+            case .ended, .lapsed, .unknown: return (0, 0)
+            case .never: return (grouped ? 4 : 0, 0)
+            case .signingIn: return (1, 0)
+            case .active(let left): return (left <= quietSeconds ? 2 : 3, left)
+            case .signedIn: return (3, Int.max)
+            }
+        }
         var rows: [[String: Any]] = []
+        var places: [(tier: Int, left: Int, name: String, index: Int)] = []
         var needsSignIn = 0
         for (index, signIn) in signIns.enumerated() {
             let phase = phases[index]
@@ -208,8 +221,11 @@ public final class TDBAWSFooterPresentation: NSObject {
             }
             row["needsSignIn"] = wants && row["start"] != nil
             rows.append(row)
+            let place = rank(index)
+            places.append((place.0, place.1, signIn.title.lowercased(), index))
         }
-        rows = rows.filter { $0["group"] as? String == "main" } + rows.filter { $0["group"] as? String == "unused" }
+        places.sort { ($0.tier, $0.left, $0.name, $0.index) < ($1.tier, $1.left, $1.name, $1.index) }
+        rows = places.map { rows[$0.index] }
 
         return ["title": title, "titles": titles, "attention": attention,
                 "detail": sentences.joined(separator: " "), "spoken": spoken,

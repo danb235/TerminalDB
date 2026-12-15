@@ -3081,9 +3081,12 @@ static NSArray<NSView *> *TDBAWSFooterViews(NSView *root, NSString *identifier) 
     if (chain) {
         [control(@"aws-footer-sign-in-all") performClick:nil];
         chain &= [delegate.awsOperations isEqual:@[@{@"operation": @"aws.signIn.start", @"payload": @{@"ssoSession": @"alpha-sso"}}]] && ![bar canSignInToAllAWS];
-        chain &= [texts(@"aws-footer-state").lastObject isEqual:@"Waiting to sign in…"] && !control(@"aws-footer-sign-in-all").enabled;
+        // Both sign-ins to do are listed above the healthy one.
+        chain &= [texts(@"aws-footer-name") isEqual:@[@"alpha-sso", @"beta-sso", @"guideline-sso"]] &&
+            [texts(@"aws-footer-state")[1] isEqual:@"Waiting to sign in…"] && !control(@"aws-footer-sign-in-all").enabled;
         [bar applyAWSStatus:snapshot(@[signIn(@"alpha-sso", @"signingIn", 0), healthy, second])];
-        chain &= delegate.awsOperations.count == 1 && [actions()[0].title isEqual:@"Cancel"] && [texts(@"aws-footer-state").lastObject isEqual:@"Waiting to sign in…"] && !actions()[2].enabled;
+        chain &= delegate.awsOperations.count == 1 && [texts(@"aws-footer-name") isEqual:@[@"beta-sso", @"alpha-sso", @"guideline-sso"]] &&
+            [actions()[1].title isEqual:@"Cancel"] && [texts(@"aws-footer-state").firstObject isEqual:@"Waiting to sign in…"] && !actions()[2].enabled;
         [bar applyAWSStatus:snapshot(@[signIn(@"alpha-sso", @"signedIn", 8 * 3600), healthy, second])];
         chain &= delegate.awsOperations.count == 2 && [delegate.awsOperations.lastObject isEqual:@{@"operation": @"aws.signIn.start", @"payload": @{@"ssoSession": @"beta-sso"}}];
         [bar applyAWSStatus:snapshot(@[signIn(@"alpha-sso", @"signedIn", 8 * 3600), healthy, signIn(@"beta-sso", @"signingIn", 0)])];
@@ -3094,10 +3097,10 @@ static NSArray<NSView *> *TDBAWSFooterViews(NSView *root, NSString *identifier) 
         [bar applyAWSStatus:snapshot(@[first, healthy, second])];
         [bar signInToAllAWS];
         [bar applyAWSStatus:snapshot(@[signIn(@"alpha-sso", @"signingIn", 0), healthy, second])];
-        [actions()[0] performClick:nil];
+        [actions()[1] performClick:nil];
         [bar applyAWSStatus:snapshot(@[first, healthy, second])];
         chain &= delegate.awsOperations.count == 2 && [delegate.awsOperations.lastObject[@"operation"] isEqual:@"aws.signIn.cancel"] && !bar.awsChain.isRunning &&
-            [texts(@"aws-footer-state").lastObject isEqual:@"Signed out"] && [bar canSignInToAllAWS];
+            [texts(@"aws-footer-state")[1] isEqual:@"Signed out"] && [bar canSignInToAllAWS];
     }
     [bar.awsButton performClick:nil];
     chain &= ![bar awsPopoverOpen];
