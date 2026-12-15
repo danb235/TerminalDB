@@ -774,3 +774,43 @@ Defects and open points:
    home.
 10. After the "Action unavailable" banner is dismissed, an empty band stays
     above the terminal prompt until the window is resized.
+
+### Recheck on 7427f1c
+
+Short visible recheck of 2026-12-15 on build 7427f1c, in QA background mode
+only, with the same isolated fixtures. The fake AWS CLI now issues new keys
+at every call. The QA app was never frontmost. The frontmost app changed once
+during the run, to an app that was not the QA app.
+
+| Steps | Scenario | Outcome |
+| --- | --- | --- |
+| 87 | One sign-in ended two days ago and one needing a sign-in now: footer `AWS · Sign in · 2`, popover **Sign In to All (2)**, Accounts "2 sign-ins need you to sign in.", and the menu command signed in to both | PASS, in both forms: the second one signed out, and the second one at "Session may have ended" |
+| 88 | Only the old one needs a sign-in: the footer does not ask, the popover lists it first with **Sign In** | PASS |
+| 89 | Sign-ins never used on this Mac are not counted in the footer, the popover or Accounts | PASS. A Sign In to All run with a never used sign-in present NOT RUN |
+| 90 | `AWS · Access denied` with more than an hour left, `AWS · Access denied · 38m` in the last hour, the sign-in's countdown under ten minutes | PASS. The last part, another sign-in signed out, showed `AWS · Sign in · 2` as expected. The denied state was only picked up after a restart of the QA app, not within two minutes while it ran |
+| 91 | Popover block **Profiles that need attention** naming the profile and what to do | PASS. More than four such profiles NOT RUN |
+| 92 | Progress on the Accounts page when Sign In to All starts from the popover, from the app menu and from the page: "Signing in to company-sso (1 of 2). Cancel on that sign-in stops the rest.", "Waiting to sign in…" with no button, "Starting sign-in…" and then "Signing in…" | PASS from all three. Cancel during the run NOT RUN in this recheck. "Updating AWS status on This Mac… Showing last-known details." showed for about a second at the end of each run |
+| 93 | Sign In from "Session may have ended": "Signed in · 8 h left", Session Length still "Automatic: 8 hours (AWS default)" | PASS |
+| 94 | Unusable configuration with no profiles: heading "TerminalDB cannot use the AWS configuration on This Mac", the reason, the closing sentence, and no second copy beside **Add…** | PASS. An older "AWS sign-in canceled." line was still shown at the bottom of that page |
+| 95 | "canceled" with one l on the page and in the Add sheet. No button title cut at the smallest window size | PASS |
+
+Against the earlier open points:
+
+1. Fixed. See step 92.
+2. Not a defect of the app. With the corrected fake CLI, share, Stop
+   Sharing…, Ready, share again reached "Shared from This Mac, Ready" three
+   times in a row.
+3. Fixed. See step 93.
+4. Fixed. See step 87.
+5. Fixed for the console sign-in: the reminder log now reads Reauthenticate
+   for `company-sso` and for `my-account`. The case of a sign-in scheduled
+   before it had profiles was not rechecked.
+7. Fixed. The item reads "Automatic: 8 hours (AWS default)" and "Automatic:
+   12 hours (AWS default)".
+8. Fixed. See step 95.
+9. Fixed. After the QA app quit, the real preferences folder held no
+   `com.terminaldb.qa.<pid>.plist`.
+
+Also confirmed: **Edit…**, **Delete Profile…**, **Edit Sign-In…** and
+**Remove Sign-In…** are disabled while a browser sign-in runs. **Add
+Profiles…** stays enabled then.
