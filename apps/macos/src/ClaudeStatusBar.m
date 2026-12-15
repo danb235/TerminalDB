@@ -2931,10 +2931,10 @@ static NSArray<NSView *> *TDBAWSFooterViews(NSView *root, NSString *identifier) 
 
     // A healthy sign-in is quiet: hours only. The tooltip and the
     // accessibility value carry the detail.
-    [bar applyAWSStatus:snapshot(@[signIn(@"guideline-sso", @"signedIn", 3 * 3600 + 12 * 60)])];
+    [bar applyAWSStatus:snapshot(@[signIn(@"workspace-sso", @"signedIn", 3 * 3600 + 12 * 60)])];
     BOOL countdown = [bar.awsLabel.stringValue isEqual:@"AWS · 3h"] &&
         [bar.awsLabel.textColor isEqual:theme.statusBarActiveForeground] &&
-        [bar.awsButton.toolTip hasPrefix:@"AWS profiles on This Mac. guideline-sso: signed in, 3 h 12 min left, until about "] &&
+        [bar.awsButton.toolTip hasPrefix:@"AWS profiles on This Mac. workspace-sso: signed in, 3 h 12 min left, until about "] &&
         [bar.awsButton.toolTip containsString:@"AWS does not report when a session ends. TerminalDB times it from your last sign-in."] &&
         [bar.awsButton.toolTip hasSuffix:@"Click to sign in or manage profiles."] &&
         [bar.awsButton.accessibilityLabel isEqual:@"AWS sign-in on This Mac"] &&
@@ -2953,17 +2953,17 @@ static NSArray<NSView *> *TDBAWSFooterViews(NSView *root, NSString *identifier) 
     [quietTimer fire];
     timer &= [bar.awsLabel.stringValue isEqual:@"AWS · 3h"] && !quietTimer.valid &&
         bar.awsCountdownTimer != nil && bar.awsCountdownTimer != quietTimer && bar.awsCountdownTimer.valid;
-    [bar applyAWSStatus:snapshot(@[signIn(@"guideline-sso", @"signedIn", 42 * 60)])];
+    [bar applyAWSStatus:snapshot(@[signIn(@"workspace-sso", @"signedIn", 42 * 60)])];
     [bar layoutSubtreeIfNeeded];
     NSTimer *minuteTimer = bar.awsCountdownTimer;
     wait = minuteTimer.fireDate.timeIntervalSinceNow;
-    timer &= [bar.awsFooter[@"title"] isEqual:@"AWS · guideline-sso 42m"] && [bar.awsLabel.stringValue hasSuffix:@" 42m"] &&
+    timer &= [bar.awsFooter[@"title"] isEqual:@"AWS · workspace-sso 42m"] && [bar.awsLabel.stringValue hasSuffix:@" 42m"] &&
         [bar.awsLabel.textColor isEqual:theme.statusBarActiveForeground] && wait > 59 && wait < 61;
-    [bar applyAWSStatus:snapshot(@[signIn(@"guideline-sso", @"signedIn", 581)])];
+    [bar applyAWSStatus:snapshot(@[signIn(@"workspace-sso", @"signedIn", 581)])];
     [bar layoutSubtreeIfNeeded];
     NSTimer *secondTimer = bar.awsCountdownTimer;
     wait = secondTimer.fireDate.timeIntervalSinceNow;
-    timer &= [bar.awsFooter[@"title"] isEqual:@"AWS · guideline-sso 9:41"] && [bar.awsLabel.stringValue hasSuffix:@" 9:41"] &&
+    timer &= [bar.awsFooter[@"title"] isEqual:@"AWS · workspace-sso 9:41"] && [bar.awsLabel.stringValue hasSuffix:@" 9:41"] &&
         [bar.awsLabel.textColor isEqual:theme.ansiColors[3]] &&
         secondTimer.valid && wait > 0.5 && wait < 1.5 && secondTimer.tolerance > 0 && secondTimer.tolerance <= 0.25 &&
         [bar.awsButton.accessibilityValue isEqual:@"9 minutes 41 seconds left"];
@@ -2972,16 +2972,16 @@ static NSArray<NSView *> *TDBAWSFooterViews(NSView *root, NSString *identifier) 
     [bar layoutSubtreeIfNeeded];
     timer &= [bar.awsLabel.stringValue hasSuffix:@" 9:40"] && bar.awsCountdownTimer != secondTimer;
     NSTimer *replaced = bar.awsCountdownTimer;
-    [bar applyAWSStatus:snapshot(@[signIn(@"guideline-sso", @"signedIn", 3 * 3600)])];
+    [bar applyAWSStatus:snapshot(@[signIn(@"workspace-sso", @"signedIn", 3 * 3600)])];
     timer &= !replaced.valid && bar.awsCountdownTimer.valid;
     replaced = bar.awsCountdownTimer;
     bar.awsVisibleForTesting = @NO;
     [bar awsVisibilityDidChange:nil];
     timer &= !replaced.valid && bar.awsCountdownTimer == nil;
-    [bar applyAWSStatus:snapshot(@[signIn(@"guideline-sso", @"signedIn", 3 * 3600)])];
+    [bar applyAWSStatus:snapshot(@[signIn(@"workspace-sso", @"signedIn", 3 * 3600)])];
     timer &= bar.awsCountdownTimer == nil;
     bar.awsVisibleForTesting = @YES;
-    [bar applyAWSStatus:snapshot(@[signIn(@"guideline-sso", @"signedIn", 0)])];
+    [bar applyAWSStatus:snapshot(@[signIn(@"workspace-sso", @"signedIn", 0)])];
     timer &= [bar.awsLabel.stringValue isEqual:@"AWS · Signed in"] && bar.awsCountdownTimer == nil;
     [bar applyAWSStatus:snapshot(@[])];
     timer &= [bar.awsLabel.stringValue isEqual:@"AWS · 6 ready"] && bar.awsCountdownTimer == nil;
@@ -2989,7 +2989,7 @@ static NSArray<NSView *> *TDBAWSFooterViews(NSView *root, NSString *identifier) 
     @autoreleasepool {
         ClaudeStatusBar *temporary = [[ClaudeStatusBar alloc] initWithFrame:NSMakeRect(0, 0, 640, 30) claudeExecutable:nil profileManager:manager selectedProfile:nil theme:theme];
         temporary.peerMode = YES; temporary.awsVisibleForTesting = @YES;
-        [temporary applyAWSStatus:snapshot(@[signIn(@"guideline-sso", @"signedIn", 3600)])];
+        [temporary applyAWSStatus:snapshot(@[signIn(@"workspace-sso", @"signedIn", 3600)])];
         orphan = temporary.awsCountdownTimer;
         timer &= orphan.valid;
         temporary = nil;
@@ -3006,7 +3006,7 @@ static NSArray<NSView *> *TDBAWSFooterViews(NSView *root, NSString *identifier) 
     fallback &= delegate.awsRequests == requests + 2 && presented == nil;
 
     // With sign-ins it opens their popover, above the item.
-    NSArray *pair = @[signIn(@"console-admin", @"signedOut", 0), signIn(@"guideline-sso", @"signedIn", 3 * 3600 + 12 * 60)];
+    NSArray *pair = @[signIn(@"console-admin", @"signedOut", 0), signIn(@"workspace-sso", @"signedIn", 3 * 3600 + 12 * 60)];
     [bar applyAWSStatus:snapshot(pair)];
     [bar setFrameSize:NSMakeSize(960, 30)]; [bar setNeedsLayout:YES]; [bar layoutSubtreeIfNeeded];
     requests = delegate.awsRequests;
@@ -3014,9 +3014,9 @@ static NSArray<NSView *> *TDBAWSFooterViews(NSView *root, NSString *identifier) 
     BOOL popover = presented != nil && presentations == 1 && [bar awsPopoverOpen] && delegate.awsRequests == requests &&
         [bar.awsFooter[@"title"] isEqual:@"AWS · Sign in to console-admin"] && [[bar awsTitles] isEqual:@[@"AWS · Sign in to console-admin", @"AWS · Sign in"]] &&
         [bar.awsLabel.stringValue isEqual:[bar awsTitleAtLevel:bar.awsTitleLevel]] && [bar.awsLabel.textColor isEqual:theme.ansiColors[3]] &&
-        [bar.awsButton.accessibilityValue isEqual:@"console-admin, sign-in needed. guideline-sso, 3 hours 12 minutes left"] &&
-        [bar.awsButton.toolTip containsString:@"console-admin: signed out."] && [bar.awsButton.toolTip containsString:@"guideline-sso: signed in, 3 h 12 min left"];
-    popover &= [texts(@"aws-footer-scope") isEqual:@[@"AWS sign-ins on This Mac"]] && [texts(@"aws-footer-name") isEqual:@[@"console-admin", @"guideline-sso"]] &&
+        [bar.awsButton.accessibilityValue isEqual:@"console-admin, sign-in needed. workspace-sso, 3 hours 12 minutes left"] &&
+        [bar.awsButton.toolTip containsString:@"console-admin: signed out."] && [bar.awsButton.toolTip containsString:@"workspace-sso: signed in, 3 h 12 min left"];
+    popover &= [texts(@"aws-footer-scope") isEqual:@[@"AWS sign-ins on This Mac"]] && [texts(@"aws-footer-name") isEqual:@[@"console-admin", @"workspace-sso"]] &&
         texts(@"aws-footer-state").count == 2 && [texts(@"aws-footer-state").firstObject isEqual:@"Signed out"] &&
         [texts(@"aws-footer-state").lastObject hasPrefix:@"3 h 12 min left · until about "];
     popover &= actions().count == 2 && [actions()[0].title isEqual:@"Sign In"] && actions()[0].enabled && [actions()[1].title isEqual:@"Reauthenticate"] && actions()[1].enabled &&
@@ -3033,24 +3033,24 @@ static NSArray<NSView *> *TDBAWSFooterViews(NSView *root, NSString *identifier) 
         [actions()[1] performClick:nil];
         routing &= delegate.awsOperations.count == 2 && delegate.awsRequests == requests;
         routing &= [delegate.awsOperations.firstObject isEqual:@{@"operation": @"aws.signIn.start", @"payload": @{@"ssoSession": @"console-admin"}}];
-        routing &= [delegate.awsOperations.lastObject isEqual:@{@"operation": @"aws.signIn.start", @"payload": @{@"ssoSession": @"guideline-sso", @"restart": @YES}}];
+        routing &= [delegate.awsOperations.lastObject isEqual:@{@"operation": @"aws.signIn.start", @"payload": @{@"ssoSession": @"workspace-sso", @"restart": @YES}}];
         // A second click on the item closes the popover.
         [bar.awsButton performClick:nil];
         routing &= ![bar awsPopoverOpen] && presentations == 1;
-        [bar showAWSSignInsFocusingSignIn:@"signin-guideline-sso"];
+        [bar showAWSSignInsFocusingSignIn:@"signin-workspace-sso"];
         routing &= [bar awsPopoverOpen] && presentations == 2;
         [control(@"aws-footer-manage") performClick:nil];
         routing &= delegate.awsRequests == requests + 1 && delegate.awsOperations.count == 2 && ![bar awsPopoverOpen];
         // A reminder's button and the main menu renew one sign-in directly.
-        routing &= [bar performAWSRenewalForSignIn:@"signin-guideline-sso"] && delegate.awsOperations.count == 3 &&
-            [delegate.awsOperations.lastObject isEqual:@{@"operation": @"aws.signIn.start", @"payload": @{@"ssoSession": @"guideline-sso", @"restart": @YES}}];
+        routing &= [bar performAWSRenewalForSignIn:@"signin-workspace-sso"] && delegate.awsOperations.count == 3 &&
+            [delegate.awsOperations.lastObject isEqual:@{@"operation": @"aws.signIn.start", @"payload": @{@"ssoSession": @"workspace-sso", @"restart": @YES}}];
         routing &= ![bar performAWSRenewalForSignIn:@"missing"] && delegate.awsOperations.count == 3;
     }
     // The open popover follows the status. While a browser sign-in runs, only Cancel is offered.
     [bar showAWSSignIns];
-    [bar applyAWSStatus:snapshot(@[signIn(@"console-admin", @"signingIn", 0), signIn(@"guideline-sso", @"signedIn", 9 * 60)])];
+    [bar applyAWSStatus:snapshot(@[signIn(@"console-admin", @"signingIn", 0), signIn(@"workspace-sso", @"signedIn", 9 * 60)])];
     BOOL signingIn = [bar.awsLabel.stringValue isEqual:@"AWS · Signing in…"] && actions().count == 2 &&
-        [bar.awsButton.accessibilityValue isEqual:@"console-admin, signing in. guideline-sso, 9 minutes left"] && ![bar canSignInToAllAWS];
+        [bar.awsButton.accessibilityValue isEqual:@"console-admin, signing in. workspace-sso, 9 minutes left"] && ![bar canSignInToAllAWS];
     if (signingIn) {
         signingIn &= [actions()[0].title isEqual:@"Cancel"] && actions()[0].enabled && [actions()[1].title isEqual:@"Reauthenticate"] && !actions()[1].enabled &&
             [texts(@"aws-footer-state").firstObject isEqual:@"Signing in…"] && [texts(@"aws-footer-state").lastObject hasPrefix:@"9:00 left · until about "];
@@ -3062,7 +3062,7 @@ static NSArray<NSView *> *TDBAWSFooterViews(NSView *root, NSString *identifier) 
         signingIn &= [texts(@"aws-footer-state").lastObject hasPrefix:@"8:59 left"];
         [delegate.awsOperations removeAllObjects];
         [actions()[1] performClick:nil];
-        signingIn &= delegate.awsOperations.count == 0 && ![bar performAWSRenewalForSignIn:@"signin-guideline-sso"];
+        signingIn &= delegate.awsOperations.count == 0 && ![bar performAWSRenewalForSignIn:@"signin-workspace-sso"];
         [actions()[0] performClick:nil];
         signingIn &= [delegate.awsOperations isEqual:@[@{@"operation": @"aws.signIn.cancel", @"payload": @{}}]];
         // Closed, the footer goes back to waiting for its own next change.
@@ -3072,7 +3072,7 @@ static NSArray<NSView *> *TDBAWSFooterViews(NSView *root, NSString *identifier) 
     }
 
     // Sign In to All: one browser sign-in at a time, in the order shown.
-    NSDictionary *first = signIn(@"alpha-sso", @"signedOut", 0), *second = signIn(@"beta-sso", @"signedOut", 0), *healthy = signIn(@"guideline-sso", @"signedIn", 5 * 3600);
+    NSDictionary *first = signIn(@"alpha-sso", @"signedOut", 0), *second = signIn(@"beta-sso", @"signedOut", 0), *healthy = signIn(@"workspace-sso", @"signedIn", 5 * 3600);
     [delegate.awsOperations removeAllObjects];
     [bar applyAWSStatus:snapshot(@[first, healthy, second])];
     [bar showAWSSignIns];
@@ -3082,10 +3082,10 @@ static NSArray<NSView *> *TDBAWSFooterViews(NSView *root, NSString *identifier) 
         [control(@"aws-footer-sign-in-all") performClick:nil];
         chain &= [delegate.awsOperations isEqual:@[@{@"operation": @"aws.signIn.start", @"payload": @{@"ssoSession": @"alpha-sso"}}]] && ![bar canSignInToAllAWS];
         // Both sign-ins to do are listed above the healthy one.
-        chain &= [texts(@"aws-footer-name") isEqual:@[@"alpha-sso", @"beta-sso", @"guideline-sso"]] &&
+        chain &= [texts(@"aws-footer-name") isEqual:@[@"alpha-sso", @"beta-sso", @"workspace-sso"]] &&
             [texts(@"aws-footer-state")[1] isEqual:@"Waiting to sign in…"] && !control(@"aws-footer-sign-in-all").enabled;
         [bar applyAWSStatus:snapshot(@[signIn(@"alpha-sso", @"signingIn", 0), healthy, second])];
-        chain &= delegate.awsOperations.count == 1 && [texts(@"aws-footer-name") isEqual:@[@"beta-sso", @"alpha-sso", @"guideline-sso"]] &&
+        chain &= delegate.awsOperations.count == 1 && [texts(@"aws-footer-name") isEqual:@[@"beta-sso", @"alpha-sso", @"workspace-sso"]] &&
             [actions()[1].title isEqual:@"Cancel"] && [texts(@"aws-footer-state").firstObject isEqual:@"Waiting to sign in…"] && !actions()[2].enabled;
         [bar applyAWSStatus:snapshot(@[signIn(@"alpha-sso", @"signedIn", 8 * 3600), healthy, second])];
         chain &= delegate.awsOperations.count == 2 && [delegate.awsOperations.lastObject isEqual:@{@"operation": @"aws.signIn.start", @"payload": @{@"ssoSession": @"beta-sso"}}];
@@ -3112,7 +3112,7 @@ static NSArray<NSView *> *TDBAWSFooterViews(NSView *root, NSString *identifier) 
     [delegate.awsOperations removeAllObjects];
     [bar.awsButton performClick:nil];
     BOOL remote = presented != nil && delegate.awsRequests == requests && actions().count == 0 &&
-        [texts(@"aws-footer-scope") isEqual:@[@"AWS sign-ins on Office Mac"]] && [texts(@"aws-footer-name") isEqual:@[@"console-admin", @"guideline-sso"]] &&
+        [texts(@"aws-footer-scope") isEqual:@[@"AWS sign-ins on Office Mac"]] && [texts(@"aws-footer-name") isEqual:@[@"console-admin", @"workspace-sso"]] &&
         [texts(@"aws-footer-note") isEqual:@[@"Sign-ins are renewed on Office Mac."]] &&
         control(@"aws-footer-sign-in-all") == nil && control(@"aws-footer-reminders") == nil && control(@"aws-footer-manage") != nil &&
         [bar.awsButton.accessibilityLabel isEqual:@"AWS sign-in on Office Mac"] &&
@@ -3159,16 +3159,16 @@ static NSArray<NSView *> *TDBAWSFooterViews(NSView *root, NSString *identifier) 
         return passed;
     };
     // Healthy sign-ins, beside a connection label: quiet at every width.
-    [bar applyAWSStatus:snapshot(@[signIn(@"guideline-sso", @"signedIn", 3 * 3600 + 12 * 60), signIn(@"stelao", @"signedIn", 11 * 3600 + 40 * 60)])];
+    [bar applyAWSStatus:snapshot(@[signIn(@"workspace-sso", @"signedIn", 3 * 3600 + 12 * 60), signIn(@"studio", @"signedIn", 11 * 3600 + 40 * 60)])];
     geometry &= note([[bar awsTitles] isEqual:@[@"AWS · 3h"]], 1);
     for (NSNumber *width in widths) {
         geometry &= note(laidOut(width.doubleValue) && [bar.awsLabel.stringValue isEqual:@"AWS · 3h"], 2);
         geometry &= note([bar.awsLabel.textColor isEqual:theme.statusBarActiveForeground], 3);
-        geometry &= note([bar.awsButton.accessibilityValue isEqual:@"guideline-sso, 3 hours 12 minutes left. stelao, 11 hours 40 minutes left"], 5);
+        geometry &= note([bar.awsButton.accessibilityValue isEqual:@"workspace-sso, 3 hours 12 minutes left. studio, 11 hours 40 minutes left"], 5);
     }
     // Two sign-ins in their last hour: the soonest by name, the other counted.
-    [bar applyAWSStatus:snapshot(@[signIn(@"guideline-sso", @"signedIn", 40 * 60), signIn(@"stelao", @"signedIn", 50 * 60)])];
-    geometry &= note([[bar awsTitles] isEqual:@[@"AWS · guideline-sso 40m · +1", @"AWS · 40m · +1", @"AWS · 40m"]], 4);
+    [bar applyAWSStatus:snapshot(@[signIn(@"workspace-sso", @"signedIn", 40 * 60), signIn(@"studio", @"signedIn", 50 * 60)])];
+    geometry &= note([[bar awsTitles] isEqual:@[@"AWS · workspace-sso 40m · +1", @"AWS · 40m · +1", @"AWS · 40m"]], 4);
     for (NSNumber *width in widths) {
         geometry &= note(laidOut(width.doubleValue), 6);
         if (width.doubleValue <= 320) geometry &= note(bar.awsTitleLevel >= 1, 7);
@@ -3188,7 +3188,7 @@ static NSArray<NSView *> *TDBAWSFooterViews(NSView *root, NSString *identifier) 
     }
     // A very long name is shortened in the middle and keeps its time.
     NSString *longName = @"a-remarkably-long-single-sign-on-session-name-for-testing";
-    [bar applyAWSStatus:snapshot(@[signIn(longName, @"signedIn", 12 * 60), signIn(@"stelao", @"signedIn", 40 * 60)])];
+    [bar applyAWSStatus:snapshot(@[signIn(longName, @"signedIn", 12 * 60), signIn(@"studio", @"signedIn", 40 * 60)])];
     for (NSNumber *width in widths) {
         geometry &= note(laidOut(width.doubleValue), 14);
         NSString *shown = bar.awsLabel.stringValue;
@@ -3198,11 +3198,11 @@ static NSArray<NSView *> *TDBAWSFooterViews(NSView *root, NSString *identifier) 
         if (width.doubleValue >= 1600) geometry &= note([shown isEqual:[NSString stringWithFormat:@"AWS · %@ 12m · +1", longName]], 18);
     }
     // An ended sign-in at the minimum window width: asked for by name, in the attention color.
-    [bar applyAWSStatus:snapshot(@[signIn(@"console-admin", @"signedOut", 0), signIn(@"guideline-sso", @"signedIn", 3 * 3600 + 12 * 60)])];
+    [bar applyAWSStatus:snapshot(@[signIn(@"console-admin", @"signedOut", 0), signIn(@"workspace-sso", @"signedIn", 3 * 3600 + 12 * 60)])];
     geometry &= note(laidOut(640) && [bar.awsLabel.textColor isEqual:theme.ansiColors[3]] && [bar.awsLabel.stringValue isEqual:@"AWS · Sign in to console-admin"], 19);
     geometry &= note(laidOut(320) && [bar.awsLabel.stringValue hasPrefix:@"AWS · Sign in"], 20);
     // Several ended sign-ins are counted.
-    [bar applyAWSStatus:snapshot(@[signIn(@"console-admin", @"signedOut", 0), signIn(@"guideline-sso", @"signedOut", 0), signIn(@"stelao", @"signedIn", 20 * 60)])];
+    [bar applyAWSStatus:snapshot(@[signIn(@"console-admin", @"signedOut", 0), signIn(@"workspace-sso", @"signedOut", 0), signIn(@"studio", @"signedIn", 20 * 60)])];
     geometry &= note(laidOut(640) && [bar.awsLabel.stringValue isEqual:@"AWS · Sign in · 2"] && [bar.awsLabel.textColor isEqual:theme.ansiColors[3]], 21);
     // Nothing signed in: an invitation in the plain color, said once.
     NSDictionary *invitation = @{@"state": @"ready", @"stale": @NO, @"catalog": @{@"signIns": @[@{@"id": @"never", @"kind": @"sso", @"name": @"company-sso", @"state": @"signedOut", @"start": @{@"ssoSession": @"company-sso"}}]},
@@ -3214,7 +3214,7 @@ static NSArray<NSView *> *TDBAWSFooterViews(NSView *root, NSString *identifier) 
     geometry &= note(actions().count == 1 && [actions()[0].title isEqual:@"Sign In"] && [texts(@"aws-footer-state") isEqual:@[@"Not signed in"]] && [bar canSignInToAllAWS], 23);
     [bar.awsButton performClick:nil];
     // Three healthy sign-ins need no names and no count.
-    [bar applyAWSStatus:snapshot(@[signIn(@"guideline-sso", @"signedIn", 3 * 3600 + 12 * 60), signIn(@"stelao", @"signedIn", 11 * 3600 + 40 * 60), signIn(@"console-admin", @"signedIn", 0)])];
+    [bar applyAWSStatus:snapshot(@[signIn(@"workspace-sso", @"signedIn", 3 * 3600 + 12 * 60), signIn(@"studio", @"signedIn", 11 * 3600 + 40 * 60), signIn(@"console-admin", @"signedIn", 0)])];
     geometry &= note(laidOut(1600) && [bar.awsLabel.stringValue isEqual:@"AWS · 3h"] && bar.awsTitleLevel == 0, 24);
     geometry &= placement;
     BOOL result = countdown && timer && fallback && popover && routing && signingIn && chain && remote && geometry;
