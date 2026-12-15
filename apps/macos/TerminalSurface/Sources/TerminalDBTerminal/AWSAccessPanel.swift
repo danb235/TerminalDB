@@ -174,6 +174,10 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
     private var queueTimer: Timer?
     private static let queueWait: TimeInterval = 10
     private let configNotice = NSTextField(wrappingLabelWithString: "")
+    // The note about the list. It is pinned under the list instead of being
+    // its last row, so a list that overflows a little never leaves the note
+    // cut through the middle of its line.
+    private let listNote = AWSStatusField(wrappingLabelWithString: "")
     private let topEdge = NSBox(), bottomEdge = NSBox()
     private var listOverflows = false
     private var headerOffersCancel = false
@@ -452,8 +456,8 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
                 for row in profileRows() { try checkProfileRow(row, in: content, clip: clip, width: width, column: &columnX) }
                 let addRect = view.addButton.convert(view.addButton.bounds, to: content), helpRect = view.helpButton.convert(view.helpButton.bounds, to: content)
                 try check(!view.addButton.isHidden && content.bounds.contains(addRect) && !addRect.intersects(helpRect) && !addRect.intersects(clip), "Add sits in the footer at width \(width)")
-                for caption in view.list.arrangedSubviews.compactMap({ $0 as? NSStackView }).flatMap(\.arrangedSubviews).compactMap({ $0 as? NSTextField }) where caption.stringValue.contains("“about”") {
-                    try check(caption.intrinsicContentSize.width <= clip.width - 12 && caption.frame.height <= 17, "the estimate note fits on one line at width \(width)")
+                if view.listNote.stringValue.contains("“about”") {
+                    try check(view.listNote.intrinsicContentSize.width <= clip.width - 12 && view.listNote.frame.height <= 17, "the estimate note fits on one line at width \(width)")
                 }
                 try check(view.subtitle.frame.height > 0 && !view.subtitle.convert(view.subtitle.bounds, to: content).intersects(clip), "the page description stays above the list at width \(width)")
             }
@@ -968,10 +972,18 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             // even when the sentence sounds like trouble.
             view.applyCatalogStatus(["phase": "No failed or denied checks remain. Nothing could not be renewed."])
             try check(view.status.stringValue.isEmpty && view.status.isHidden, "a problem word under healthy sign-ins shows nothing")
-            // And a calm sentence is shown when a sign-in needs attention.
+            // Another sign-in needing attention is not a reason either: a
+            // success or progress sentence stays out of the line unless the
+            // service flags it.
             view.catalog = signedCatalog(sso("signedOut")); view.lastPhase = ""
+            for calm in ["All set.", "SSO session signed in. Its profiles can renew access on this Mac.", "Complete AWS sign-in in your browser on this Mac."] {
+                view.lastPhase = ""; view.applyCatalogStatus(["phase": calm])
+                try check(view.status.stringValue.isEmpty && view.status.isHidden, "a calm sentence is not shown because a sign-in is signed out: " + calm)
+            }
+            view.catalog["phaseNeedsAttention"] = true; view.lastPhase = ""
             view.applyCatalogStatus(["phase": "All set."])
-            try check(view.status.stringValue == "All set." && !view.status.isHidden, "a calm sentence shows when a sign-in needs attention")
+            try check(view.status.stringValue == "All set." && !view.status.isHidden, "a sentence the service flags is shown")
+            view.catalog["phaseNeedsAttention"] = false; view.lastPhase = ""; view.status.stringValue = ""
             // An attempt is judged by what became of its sign-in.
             func phaseSnapshot(_ signIn: [String: Any], _ phase: String, signing: String = "") -> NSDictionary {
                 var value = signedCatalog(signIn); value["phase"] = phase; value["signInProfile"] = signing
@@ -1082,6 +1094,53 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             embedded.applyStatusSnapshot(["catalog": signedCatalog(sso("signedOut")), "state": "ready", "stale": false])
             try check(headers(embedded).count == 2 && profileRows(embedded).count == 5 && !embedded.addButton.isHidden && embedded.addButton.isEnabled, "embedded AWS lists sign-ins, collapsed, with Add")
             disclosure(embedded)?.performClick(nil)
+            // The note about estimated times is pinned under the list. With one
+            // sign-in open on three profiles and one collapsed, the list
+            // overflows the 960 by 632 pane a little: the note stays whole, and
+            // so does every other line of text outside the list.
+            do {
+                var open = sso("signedIn", end: time + 8 * 3600, source: "learned"); open["id"] = "fixture-open"; open["name"] = "company-sso"
+                open["profileIds"] = [engineering.id, production.id, matchingNative.id]
+                var shut = sso("signedOut"); shut["id"] = "fixture-shut"; shut["name"] = "partner-sso"; shut["profileIds"] = [migrated.id]; shut["start"] = ["ssoSession": "partner-sso"]
+                var shaped = signedCatalog(sso("signedIn", end: time + 8 * 3600)); shaped["signIns"] = [open, shut]
+                shaped["phase"] = "SSO session signed in. Its profiles can renew access on this Mac."; shaped["phaseNeedsAttention"] = false
+                let before = (embedded.catalog, embedded.status.stringValue)
+                embedded.disclosureStore.setExpanded("fixture-open", true)
+                embedded.applyStatusSnapshot(["catalog": shaped, "state": "ready", "stale": false])
+                try check(headers(embedded).count == 2 && embedded.status.stringValue.isEmpty && embedded.status.isHidden, "a success sentence is not shown because another sign-in is signed out")
+                try check(embedded.listNote.stringValue == "Times marked “about” are measured from your last sign-in." && !allSubviews(embedded.list).contains { ($0 as? NSTextField)?.stringValue.contains("“about”") == true }, "the estimate note is pinned, not a row of the list")
+                for (name, size) in [("pane-960x632", NSSize(width: 519, height: 508)), ("pane-minimum", NSSize(width: 519, height: 288))] {
+                    fixtureWindow.setContentSize(size); embedded.view.layoutSubtreeIfNeeded(); embedded.list.layoutSubtreeIfNeeded(); embedded.updateListEdges()
+                    let bounds = embedded.view.bounds, clip = embedded.scroll.convert(embedded.scroll.bounds, to: embedded.view)
+                    let note = embedded.listNote.convert(embedded.listNote.bounds, to: embedded.view)
+                    try check(abs(bounds.height - size.height) < 1, "the page takes the pane height at " + name + ", needs \(embedded.view.fittingSize)")
+                    try check(!embedded.listNote.isHidden && bounds.contains(note) && note.height >= embedded.listNote.intrinsicContentSize.height - 0.5 && !note.intersects(clip), "the estimate note is whole and outside the scrolling list at " + name)
+                    try check(embedded.listNote.intrinsicContentSize.width <= note.width + 0.5, "the estimate note is on one line at " + name)
+                    for item in [embedded.subtitle, embedded.listNote, embedded.addButton, embedded.sharingButton, embedded.helpButton] as [NSView] where !item.isHidden {
+                        let frame = item.convert(item.bounds, to: embedded.view)
+                        try check(bounds.contains(frame) && !frame.intersects(clip), "text outside the list is whole at " + name)
+                    }
+                    try check(embedded.list.frame.height > embedded.scroll.contentView.bounds.height ? !embedded.bottomEdge.isHidden : embedded.bottomEdge.isHidden, "a hairline marks the list edge only when rows continue at " + name)
+                    if let snapshotDirectory, let image = embedded.view.bitmapImageRepForCachingDisplay(in: bounds) {
+                        fixtureWindow.appearance = NSAppearance(named: .darkAqua)
+                        embedded.view.cacheDisplay(in: bounds, to: image)
+                        if let output = embedded.view.bitmapImageRepForCachingDisplay(in: bounds), let context = NSGraphicsContext(bitmapImageRep: output) {
+                            NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = context
+                            NSColor(calibratedWhite: 0.11, alpha: 1).setFill(); bounds.fill()
+                            image.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                            NSGraphicsContext.restoreGraphicsState()
+                            try? output.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: snapshotDirectory).appendingPathComponent("aws-" + name + ".png"))
+                        }
+                    }
+                }
+                // The same sentence is shown once the service flags it.
+                shaped["phaseNeedsAttention"] = true
+                embedded.applyStatusSnapshot(["catalog": shaped, "state": "ready", "stale": false])
+                try check(embedded.status.stringValue == (shaped["phase"] as? String) && !embedded.status.isHidden, "a sentence the service flags is shown")
+                embedded.disclosureStore.setExpanded("fixture-open", false)
+                embedded.applyStatusSnapshot(["catalog": before.0, "state": "ready", "stale": false]); embedded.status.stringValue = before.1
+                fixtureWindow.setContentSize(NSSize(width: 600, height: 480)); embedded.view.layoutSubtreeIfNeeded(); embedded.list.layoutSubtreeIfNeeded()
+            }
             // In the Accounts pane of the smallest window the page gets about
             // 519 by 288 points. The pinned row must still be whole there,
             // even with the status line and the configuration notice showing.
@@ -1128,8 +1187,8 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
                     }
                 }
                 for row in profileRows(embedded) { try checkProfileRow(row, in: embedded.view, clip: clip, width: width, column: &columnX) }
-                for caption in embedded.list.arrangedSubviews.compactMap({ $0 as? NSStackView }).flatMap(\.arrangedSubviews).compactMap({ $0 as? NSTextField }) where caption.stringValue.contains("“about”") {
-                    try check(caption.intrinsicContentSize.width <= clip.width - 12 && caption.frame.height <= 17, "the embedded estimate note fits on one line at width \(width)")
+                if embedded.listNote.stringValue.contains("“about”") {
+                    try check(embedded.listNote.intrinsicContentSize.width <= clip.width - 12 && embedded.listNote.frame.height <= 17, "the embedded estimate note fits on one line at width \(width)")
                 }
                 let addRect = embedded.addButton.convert(embedded.addButton.bounds, to: embedded.view), sharingRect = embedded.sharingButton.convert(embedded.sharingButton.bounds, to: embedded.view)
                 try check(embedded.view.bounds.contains(addRect) && !addRect.intersects(sharingRect) && !addRect.intersects(clip), "embedded Add sits in the footer at width \(width)")
@@ -1144,7 +1203,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
             embedded.view.layoutSubtreeIfNeeded(); embedded.list.layoutSubtreeIfNeeded()
             try check(abs((try row("production", in: embedded)).frame.height - 34) < 1, "a healthy embedded row is one line")
             try check((try identityText("migrated", in: embedded)).hasSuffix("From Fixture Mac"), "healthy embedded receiver keeps concise provenance")
-            let embeddedCaptions = allSubviews(embedded.list).compactMap { ($0 as? NSTextField)?.stringValue }
+            let embeddedCaptions = allSubviews(embedded.list).compactMap { ($0 as? NSTextField)?.stringValue } + [embedded.listNote.stringValue]
             try check(embeddedCaptions.filter { $0 == "Managed access renews automatically when connected." }.count == 1 && !embeddedCaptions.contains { $0.contains("Details") }, "embedded list has one short renewal caption")
             var deniedEmbedded = healthyEmbedded
             deniedEmbedded["sourceChecks"] = [production.id: ["state": "accessDenied", "expiresAt": expiration]]
@@ -1517,7 +1576,12 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         configNotice.font = .systemFont(ofSize: 12); configNotice.textColor = .systemOrange
         configNotice.identifier = .init("aws-config-issue"); configNotice.isHidden = true
         configNotice.setAccessibilityLabel("Why AWS profiles cannot be changed")
-        scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: embedded ? 140 : 220).isActive = true
+        listNote.font = .systemFont(ofSize: 12); listNote.textColor = .secondaryLabelColor
+        listNote.identifier = .init("aws-list-note"); listNote.isHidden = true
+        // In the pane of the smallest window, with the note, a status
+        // sentence and a configuration notice all showing, this is the room
+        // left for the list. It is a floor, not the usual height.
+        scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: embedded ? 100 : 220).isActive = true
         helpButton.target = self; helpButton.action = #selector(showHelp); helpButton.isBordered = false
         sharingButton.target = self; sharingButton.action = #selector(openSharing)
         sharingButton.isBordered = false; sharingButton.identifier = .init("aws-accounts-sharing")
@@ -1560,7 +1624,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         localAuthSection.addArrangedSubview(localAuthBanner); localAuthSection.addArrangedSubview(localAuthActions)
         for child in localAuthSection.arrangedSubviews { child.widthAnchor.constraint(equalTo: localAuthSection.widthAnchor).isActive = true }
         localAuthSection.isHidden = true
-        let contentViews: [NSView] = embedded ? [pageHeader, subtitle, localAuthSection, signInAllBar, scroll, status, configNotice, footer] : [title, subtitle, tabs, signInAllBar, scroll, status, configNotice, footer]
+        let contentViews: [NSView] = embedded ? [pageHeader, subtitle, localAuthSection, signInAllBar, scroll, listNote, status, configNotice, footer] : [title, subtitle, tabs, signInAllBar, scroll, listNote, status, configNotice, footer]
         let stack = NSStackView(views: contentViews)
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -1707,14 +1771,14 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
     }
 
     // A sign-in's header already says that it is signing in or signed in. The
-    // line under the list repeats the service only when the sign-ins
-    // themselves say there is more: an attempt that ended without signing
-    // in, or a sign-in that needs attention.
+    // line under the list repeats the service only when there is more to
+    // say: the service flags its sentence as a problem, or an attempt ended
+    // without signing in.
     private func displayed(_ phase: String) -> String {
         guard checksItself, !phase.isEmpty else { return phase }
         let signIns = AWSSignInPresentation.signIns(catalog: catalog) ?? []
         let attempt = attemptBefore.map { before in (before: before, after: signIns.first { $0.id == before.id }) }
-        return AWSSignInPresentation.statusLine(phase: phase, flagged: catalog["phaseNeedsAttention"] as? Bool == true, attempt: attempt, signIns: signIns, now: now).shown
+        return AWSSignInPresentation.statusLine(phase: phase, flagged: catalog["phaseNeedsAttention"] as? Bool == true, attempt: attempt, now: now).shown
     }
 
     // Remembers each sign-in as it last stood while no browser sign-in was
@@ -1846,6 +1910,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
     }
 
     private func clearRows() {
+        listNote.stringValue = ""
         for view in list.arrangedSubviews { list.removeArrangedSubview(view); view.removeFromSuperview() }
         actions.removeAll(); buttonActions.removeAll(); choices.removeAll()
     }
@@ -2652,11 +2717,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         } else {
             caption = "Managed access renews automatically when connected."
         }
-        if !caption.isEmpty {
-            let note = NSStackView(views: [label(caption)])
-            note.edgeInsets = NSEdgeInsets(top: 8, left: 0, bottom: 4, right: 0)
-            addRow(note)
-        }
+        listNote.stringValue = caption
     }
 
     // One line for a healthy profile: its name, its account and role, and its

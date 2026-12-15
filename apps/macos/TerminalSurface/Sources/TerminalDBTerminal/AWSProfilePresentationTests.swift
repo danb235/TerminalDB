@@ -274,7 +274,7 @@ enum AWSProfilePresentationTests {
         let lineNow = Date(timeIntervalSince1970: 1_800_000_000), stamp = lineNow.timeIntervalSince1970
         let lineOut = fixtureSignIn("signedOut"), inEarlier = fixtureSignIn("signedIn", signedInAt: stamp - 3600), inLater = fixtureSignIn("signedIn", signedInAt: stamp - 10)
         func line(_ phase: String, _ before: AWSSignInPresentation?, _ after: AWSSignInPresentation?, all: [AWSSignInPresentation] = []) -> AWSStatusLine {
-            AWSSignInPresentation.statusLine(phase: phase, attempt: before.map { ($0, after) }, signIns: all, now: lineNow)
+            AWSSignInPresentation.statusLine(phase: phase, attempt: before.map { ($0, after) }, now: lineNow)
         }
         // A problem word in a healthy state is not a problem.
         try check(!line("No failed checks remain. Nothing was denied.", lineOut, inLater).needsAttention && line("AWS sign-in failed.", lineOut, inLater).shown.isEmpty)
@@ -283,18 +283,24 @@ enum AWSProfilePresentationTests {
         // attempt tracked and every sign-in healthy. Its saying nothing
         // changes nothing, and there is never a line without a sentence.
         func flaggedLine(_ phase: String, _ flagged: Bool, all: [AWSSignInPresentation]) -> AWSStatusLine {
-            AWSSignInPresentation.statusLine(phase: phase, flagged: flagged, attempt: nil, signIns: all, now: lineNow)
+            AWSSignInPresentation.statusLine(phase: phase, flagged: flagged, attempt: nil, now: lineNow)
         }
         let failure = "AWS sign-in did not finish. Try Sign In again."
         try check(flaggedLine(failure, true, all: [inLater]) == AWSStatusLine(text: failure, needsAttention: true) && flaggedLine(failure, true, all: [inLater]).shown == failure)
         try check(flaggedLine(failure, true, all: []).needsAttention && !flaggedLine(failure, false, all: [inLater]).needsAttention && flaggedLine(failure, false, all: [inLater]).shown.isEmpty)
         try check(!flaggedLine("", true, all: [inLater]).needsAttention && flaggedLine("", true, all: [inLater]).shown.isEmpty)
-        try check(AWSSignInPresentation.statusLine(phase: failure, flagged: true, attempt: (lineOut, inLater), signIns: [inLater], now: lineNow).needsAttention)
+        try check(AWSSignInPresentation.statusLine(phase: failure, flagged: true, attempt: (lineOut, inLater), now: lineNow).needsAttention)
         try check(!flaggedLine("Complete AWS sign-in in your browser on this Mac.", false, all: [inLater]).needsAttention)
         // A cheerful sentence about a sign-in that did not sign in is one.
         try check(line("All done.", lineOut, lineOut).needsAttention && line("All done.", lineOut, lineOut).shown == "All done.")
         try check(line("SSO session signed in.", inEarlier, inEarlier).needsAttention && !line("SSO session signed in.", inEarlier, inLater).needsAttention)
-        try check(line("Signed in.", nil, nil, all: [inLater, lineOut]).needsAttention && line("Signed in.", lineOut, nil).needsAttention)
+        try check(line("Signed in.", lineOut, nil).needsAttention)
+        // With no attempt tracked and nothing flagged, another sign-in being
+        // signed out never shows a success or progress sentence.
+        let cheerful = "SSO session signed in. Its profiles can renew access on this Mac."
+        try check(!line(cheerful, nil, nil).needsAttention && line(cheerful, nil, nil).shown.isEmpty && line(cheerful, nil, nil).text == cheerful)
+        try check(flaggedLine(cheerful, false, all: [inLater, lineOut]).shown.isEmpty && flaggedLine("Complete AWS sign-in in your browser on this Mac.", false, all: [lineOut]).shown.isEmpty)
+        try check(flaggedLine(failure, true, all: [inLater, lineOut]).shown == failure)
         try check(!line("Finish in your browser.", lineOut, fixtureSignIn("signingIn")).needsAttention && !line("", lineOut, lineOut).needsAttention && line("", lineOut, lineOut).shown.isEmpty)
 
         // Disclosure: collapsed until chosen, remembered per sign-in.
