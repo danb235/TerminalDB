@@ -50,8 +50,16 @@ Panel (`AWSAccessPanel.swift`, `AWSProfilePresentationTests.swift`):
   tooltips. A profile shared from this Mac carries a small marker at the right
   of its first line.
 - Two profile names for one account and role are separate rows, each with its
-  own **Edit…** and **Delete Profile…**, and each says which name it shares an
-  identity with. The collapsed profile count matches the configuration.
+  own **Edit…** and **Delete Profile…** that carry that row's name, and each
+  says which name it shares an identity with. The collapsed profile count
+  matches the configuration.
+- The line under the list shows the service's message only when the service
+  flags it as needing attention, when a tracked sign-in attempt ended without
+  signing in (including a reauthentication that did not renew the session),
+  or when a sign-in needs attention. The wording of the message does not
+  decide. Progress and success leave the line empty.
+- The **Choose Macs** row comes after the sign-ins and **Other profiles**,
+  once, and never between **Sign In to All** and the list.
 - **Sign In to All** appears above the list when two or more sign-ins need a
   sign-in, runs them one at a time, says where it is, moves on after a
   failure or a refused start, and stops when the running sign-in is
@@ -123,13 +131,18 @@ Footer (`AWSFooterPresentationTests.swift`, `AWSFooterPopover.swift`,
 - The popover is driven from the keyboard: Tab and the arrow keys move,
   Return and Space press, Escape closes. The focus starts on the first
   sign-in that needs a sign-in. Rows and buttons are labelled for VoiceOver.
-- Sign-ins never used on this Mac come last under **Not signed in**. Many
-  sign-ins scroll inside a bounded popover, and long names are shortened in
-  the middle and keep their button.
+- Rows are ordered by need: sign-ins that are signed out, ended or unknown
+  first, then one in progress, then those in their last hour soonest first,
+  then the other signed-in ones by time left. Equal rows are ordered by name.
+- Sign-ins never used on this Mac come last under **Not signed in**, or
+  first without the heading when there are no others. Many sign-ins scroll
+  inside a bounded popover, and long names are shortened in the middle and
+  keep their button.
 - **Sign In to All (N)** appears for two or more sign-ins that need a
   sign-in. It starts them one at a time with each sign-in's own start
-  payload, shows "Waiting to sign in…" on the rest, moves on when the
-  previous one is over, and stops when the running sign-in is cancelled.
+  payload, in the order shown, shows "Waiting to sign in…" on the rest,
+  moves on when the previous one is over, and stops when the running sign-in
+  is cancelled.
 - A tab on another Mac shows the states with no sign-in buttons, no **Sign In
   to All** and no reminder setting.
 - Requests carry the sign-in's own start payload, so they cannot start
@@ -170,7 +183,19 @@ Sheets (`AWSProfileEditorTests.swift`):
 - Editing a sign-in and an SSO profile, renaming with the list unavailable,
   and choosing between two local names for one account and role.
 - An edit that stops sharing says so before **Save**. Delete confirmations
-  name what is removed.
+  name what is removed and say that a backup is kept in TerminalDB's private
+  AWS backups. They offer **Show Backups in Finder** when the backups folder
+  is known.
+- In the account and role list, role names and profile names are two fixed
+  columns, and a long profile name wraps so the whole value is visible.
+- **Edit…** for a profile says when another profile of the sign-in already
+  uses the chosen account and role, and still allows **Save**.
+- A sign-in that was saved but could not start says so, and **Continue** then
+  retries only the sign-in without saving again.
+- Edit and delete requests that name a profile act on exactly that name
+  without a chooser, and report a name that is no longer configured without
+  changing anything. A confirmed removal is always sent, and only an error
+  reply is reported.
 - A start request built by a sheet can never begin sharing.
 
 Configuration (`AWSProfileConfigurationTests.swift`):
@@ -256,105 +281,117 @@ Footer popover:
 10. Confirm signed-in rows offer **Reauthenticate** and signed-out rows offer
     **Sign In**. Confirm a sign-in never used on this Mac is listed last,
     under **Not signed in**.
-11. Leave the popover open with a sign-in in its last ten minutes. Confirm its
+11. With one sign-in signed out, one in its last hour, and two signed in
+    with different time left, confirm the order: the signed-out one first,
+    then the one in its last hour, then the other two with less time left
+    first. Sign out a second one and confirm the two signed-out rows are in
+    name order. Start a browser sign-in on one and confirm its row sits below
+    the signed-out row and above the signed-in rows.
+12. Leave the popover open with a sign-in in its last ten minutes. Confirm its
     row counts seconds and stands out, and that the buttons stay usable.
-12. Click **Sign In** on a row. Confirm the browser opens without opening
+13. Click **Sign In** on a row. Confirm the browser opens without opening
     Accounts, the row reads "Signing in…" with **Cancel**, and the other rows'
     buttons are disabled. Click **Cancel** and confirm the row returns.
-13. Close the popover. Press Control Command A. Confirm the popover opens
+14. Close the popover. Press Control Command A. Confirm the popover opens
     again. Choose **TerminalDB → AWS Sign-Ins…** and confirm the same.
-14. With a signed-out sign-in, open the popover with the shortcut and press
+15. With a signed-out sign-in, open the popover with the shortcut and press
     Return. Confirm the sign-in that needs a sign-in starts. Reopen it and
     confirm Tab and the arrow keys move between buttons and Escape closes it.
-15. Choose **Manage AWS Profiles…**. Confirm the popover closes and
+16. Choose **Manage AWS Profiles…**. Confirm the popover closes and
     **Accounts → AWS** opens.
 
 Sign In to All:
 
-16. With two or more sign-ins signed out, open the popover. Confirm **Sign In
+17. With two or more sign-ins signed out, open the popover. Confirm **Sign In
     to All (2)** with the right count. Choose it.
-17. Confirm one browser sign-in opens, and the other row reads "Waiting to
-    sign in…". Complete the first and confirm the second starts by itself.
+18. Confirm one browser sign-in opens, and the other row reads "Waiting to
+    sign in…". Confirm the sign-in that started is the first row that needed
+    a sign-in. Complete the first and confirm the second starts by itself.
     Complete it and confirm the button is gone and the footer is quiet again.
-18. Repeat, and click **Cancel** on the running sign-in. Confirm the waiting
+19. Repeat, and click **Cancel** on the running sign-in. Confirm the waiting
     sign-in is not started and the button is offered again.
-19. Open **Accounts → AWS** with two or more sign-ins signed out. Confirm a
+20. Open **Accounts → AWS** with two or more sign-ins signed out. Confirm a
     line above the list such as "2 sign-ins need you to sign in." with **Sign
     In to All**. Choose it and confirm the line says which sign-in is in
     progress and how many there are. Confirm the only **Cancel** is on that
     sign-in's header.
-20. With exactly one sign-in signed out, confirm neither the popover nor the
+21. With exactly one sign-in signed out, confirm neither the popover nor the
     panel offers **Sign In to All**.
-21. Open the **TerminalDB** menu. Confirm **Sign In to All AWS Sign-Ins** is
+22. Open the **TerminalDB** menu. Confirm **Sign In to All AWS Sign-Ins** is
     enabled when a sign-in on this Mac needs a sign-in, and disabled when all
     are signed in or one is in progress. Choose it and confirm the sign-ins
     run in turn.
 
 Reminder notification:
 
-22. Open the popover. Confirm **Remind Me Before Sign-Ins End** is checked on
+23. Open the popover. Confirm **Remind Me Before Sign-Ins End** is checked on
     a fresh QA app.
-23. Sign in to a fixture sign-in. Confirm macOS asks for permission to show
+24. Sign in to a fixture sign-in. Confirm macOS asks for permission to show
     notifications. Allow it.
-24. Set the sign-in to end in a little over 15 minutes. Confirm a
+25. Set the sign-in to end in a little over 15 minutes. Confirm a
     notification appears about 15 minutes before the end, such as
     "company-sso ends in about 15 minutes", with a **Reauthenticate** button.
     Confirm it appears while TerminalDB is in front too.
-25. Click **Reauthenticate** in the notification. Confirm the browser opens
+26. Click **Reauthenticate** in the notification. Confirm the browser opens
     for that sign-in only.
-26. Trigger another reminder and click the notification itself. Confirm
+27. Trigger another reminder and click the notification itself. Confirm
     TerminalDB comes forward with the popover open on that sign-in.
-27. Confirm the same session end does not remind twice. Change **Session
+28. Confirm the same session end does not remind twice. Change **Session
     Length** so the end moves later and confirm a new reminder arrives before
     the new end.
-28. Start the QA app with a sign-in that has 9 minutes left. Confirm a
+29. Start the QA app with a sign-in that has 9 minutes left. Confirm a
     reminder appears at once and names the real time left.
-29. Uncheck **Remind Me Before Sign-Ins End** with a reminder pending.
+30. Uncheck **Remind Me Before Sign-Ins End** with a reminder pending.
     Confirm no notification arrives. Check it again and confirm reminders
     resume.
-30. On a QA app where notification permission was declined, confirm no
+31. On a QA app where notification permission was declined, confirm no
     reminder appears, nothing else changes, and macOS does not ask again.
 
 Sign in, reauthenticate, cancel:
 
-31. In **Accounts → AWS**, confirm each sign-in shows its name, a kind line
+32. In **Accounts → AWS**, confirm each sign-in shows its name, a kind line
     ("SSO" with the portal host, or "Console login" with the account and
     principal), a state line such as "Signed in · 3 h 12 min left · until
     about 4:34 PM", and a single **Reauthenticate** button. Confirm the page
     description says access is checked automatically.
-32. Set `company-sso` to signed out. Confirm the state line reads "Signed
+33. Set `company-sso` to signed out. Confirm the state line reads "Signed
     out" with the time it ended, in orange, with **Sign In**, and that the
     footer asks for sign-in. Set every sign-in to signed out and confirm the
     footer reads `AWS · Sign in`.
-33. Click **Sign In**. Confirm the browser opens, the header reads **Signing
+34. Click **Sign In**. Confirm the browser opens, the header reads **Signing
     in…**, and the button becomes **Cancel**. Confirm the other sign-in's
     button is disabled meanwhile.
-34. Click **Cancel**. Confirm the header returns to **Signed out** and
+35. Click **Cancel**. Confirm the header returns to **Signed out** and
     still-valid access is kept.
-35. Click **Sign In** again and complete the browser sign-in. Confirm the
+36. Click **Sign In** again and complete the browser sign-in. Confirm the
     header reads **Signed in** with a new end time, and that its profiles
     move from **Checking…** to **Ready** without any further click.
-36. Click **Reauthenticate** on `company-sso`. Confirm no confirmation sheet
-    appears, the status line says the current session is ending, and the
-    browser opens. Complete it and confirm a new full-length end time.
-    Confirm `my-account` stayed signed in throughout.
-37. From the footer popover, choose **Reauthenticate** for a signed-in
+37. Click **Reauthenticate** on `company-sso`. Confirm no confirmation sheet
+    appears, the header reads **Signing in…**, and the browser opens. Confirm
+    no message appears under the list while it runs. Complete it and confirm
+    a new full-length end time and still no message under the list. Confirm
+    `my-account` stayed signed in throughout.
+38. Click **Sign In** on a signed-out sign-in and let the fixture sign-in
+    fail. Confirm a message under the list such as "AWS sign-in did not
+    finish. Try Sign In again." With every sign-in signed in and healthy,
+    confirm there is no message under the list.
+39. From the footer popover, choose **Reauthenticate** for a signed-in
     sign-in. Confirm the browser opens without opening Accounts.
-38. Confirm that no step above caused a profile to show **Shared from This
+40. Confirm that no step above caused a profile to show **Shared from This
     Mac**.
 
 Collapse and expand:
 
-39. Confirm the profiles of `company-sso` are hidden behind a profile count
+41. Confirm the profiles of `company-sso` are hidden behind a profile count
     such as **6 profiles**. Click it. Confirm the profiles appear, each with a
     name, account and role, and one status line.
-40. Close and reopen Accounts, then quit and reopen the app. Confirm the
+42. Close and reopen Accounts, then quit and reopen the app. Confirm the
     sign-in is still expanded. Collapse it and confirm that persists too.
-41. Make one fixture profile return access denied. With the sign-in
+43. Make one fixture profile return access denied. With the sign-in
     collapsed, confirm the header shows "1 profile needs attention" in orange.
     Expand it and confirm the profile reads **Access denied** and does not
     offer **Sign In**.
-42. Confirm `my-account` has the same header style as `company-sso`, with
+44. Confirm `my-account` has the same header style as `company-sso`, with
     no profile count. With the profiles of `company-sso` shown, confirm a
     healthy profile is one line (name, account and role, **Ready** at the
     right) and the access denied profile is two lines. Narrow the window and
@@ -365,77 +402,101 @@ Collapse and expand:
 
 Session length:
 
-43. Open the actions menu of `company-sso` and open **Session Length**.
+45. Open the actions menu of `company-sso` and open **Session Length**.
     Confirm **Automatic** is checked and names the 8 hour AWS default.
-44. Choose **1 hour**. Confirm the header's end time and the footer countdown
+46. Choose **1 hour**. Confirm the header's end time and the footer countdown
     update, and the status line reads "Session length saved."
-45. Choose **Custom…**. Confirm the sheet is prefilled with the current
+47. Choose **Custom…**. Confirm the sheet is prefilled with the current
     length. Enter 10 minutes and confirm **Save** is disabled with "Enter at
     least 15 minutes." Enter 91 days and confirm "Enter at most 90 days."
     Enter 10 hours and choose **Save**. Confirm the end time updates and the
     menu lists the 10 hour length as its own checked item.
-46. Choose **Automatic**. Confirm the length returns to the default.
-47. Open **Session Length** for `my-account`. Confirm **Automatic** names the
+48. Choose **Automatic**. Confirm the length returns to the default.
+49. Open **Session Length** for `my-account`. Confirm **Automatic** names the
     12 hour default.
-48. Use a fixture sign-in that is signed in with no recorded sign-in time.
+50. Use a fixture sign-in that is signed in with no recorded sign-in time.
     Confirm it reads **Signed in** with "End time appears after your next
     sign-in" and shows no countdown in the footer.
 
 Add an SSO sign-in and pick profiles:
 
-49. Click **Add…**. Confirm the sheet offers **AWS IAM Identity Center
+51. Click **Add…**. Confirm the sheet offers **AWS IAM Identity Center
     (SSO)** and **AWS console sign-in**. Keep SSO and choose **Continue**.
-50. Paste a fixture start URL. Confirm a sign-in name is suggested. Enter a
+52. Paste a fixture start URL. Confirm a sign-in name is suggested. Enter a
     name that already exists and confirm the sheet says so and blocks
     **Continue**. Enter a new name and an SSO Region, then choose
     **Continue**.
-51. Confirm the sheet reads **Complete the Sign-In** while it waits.
+53. Confirm the sheet reads **Complete the Sign-In** while it waits.
     Complete the browser sign-in. Confirm the sheet then lists the fixture
     accounts and roles loaded from AWS. With a fixture that returns only part
     of the list, confirm the sheet says the list is incomplete and offers
     **Load Again**.
-52. Select two roles. Change one suggested profile name. Confirm the button
-    reads **Add 2 Profiles**. Choose it.
-53. Confirm the new sign-in appears in the list with a count of 2 profiles,
+54. Use a fixture where signing in cannot start after the sign-in is saved.
+    Confirm the sheet says the sign-in is saved but signing in could not
+    start. Choose **Continue** and confirm the sign-in starts and no second
+    sign-in with that name appears.
+55. Select two roles. Change one suggested profile name. Confirm the button
+    reads **Add 2 Profiles**. Confirm the role names and the profile names
+    form two columns, with every name field at the same left edge. Type a
+    long profile name and confirm it wraps onto more lines and stays fully
+    visible, while typing and after clicking elsewhere. Choose **Add 2
+    Profiles**.
+56. Confirm the new sign-in appears in the list with a count of 2 profiles,
     and that the profiles are checked and become **Ready** on their own.
-54. Open the new sign-in's actions menu and choose **Add Profiles…**. Confirm
+57. Open the new sign-in's actions menu and choose **Add Profiles…**. Confirm
     the two roles already added are marked with their profile names. Add one
     more.
-55. Repeat **Add…** for another SSO sign-in and choose **Not Now** at the
+58. Repeat **Add…** for another SSO sign-in and choose **Not Now** at the
     list. Confirm the sign-in is kept with no profiles.
 
 Add a console sign-in:
 
-56. Click **Add…**, select **AWS console sign-in**, and choose **Continue**.
+59. Click **Add…**, select **AWS console sign-in**, and choose **Continue**.
     Enter a profile name and Region, then choose **Sign In**.
-57. Cancel the browser sign-in. Confirm no profile was added to the list or
+60. Cancel the browser sign-in. Confirm no profile was added to the list or
     the fixture configuration.
-58. Repeat and complete the browser sign-in. Confirm the profile appears as
+61. Repeat and complete the browser sign-in. Confirm the profile appears as
     its own sign-in row, signed in, with an estimated end time.
 
 Edit:
 
-59. Choose **Edit Sign-In…** for an SSO sign-in. Rename it and choose
+62. Choose **Edit Sign-In…** for an SSO sign-in. Rename it and choose
     **Save**. Confirm the header shows the new name and its profiles are still
     attached.
-60. Share one of its profiles first (step 65), then choose **Edit Sign-In…**
+63. Share one of its profiles first (step 72), then choose **Edit Sign-In…**
     and change the SSO Region. Confirm the sheet warns that saving stops
     sharing that profile. Cancel and confirm nothing changed. Repeat and
     save. Confirm the sign-in then reads signed out and the profile is no
     longer shared.
-61. Choose **Edit…** for an SSO profile. Change its Region and choose
+64. Choose **Edit…** for an SSO profile. Change its Region and choose
     **Save**. Change its role for a shared profile and confirm the warning
     before saving.
-62. Choose **Edit…** for the console sign-in's profile. Confirm only the
+65. Choose **Edit…** for an SSO profile and pick the account and role that
+    another profile of the same sign-in uses. Confirm the sheet names that
+    profile and says you can still save. Save, and confirm both names are
+    listed as separate rows.
+66. On one of those two rows choose **Edit…**. Confirm the sheet opens for
+    that row's name without asking which name to change.
+67. Choose **Edit…** for the console sign-in's profile. Confirm only the
     profile name and Region can be changed.
 
 Delete:
 
-63. Choose **Delete Profile…** for one profile. Confirm the sheet names the
-    profile, then confirm. The profile leaves the list and other profiles are
-    unchanged.
-64. Choose **Remove Sign-In…** for an SSO sign-in with profiles. Confirm the
-    sheet lists the profiles that will be removed. Cancel once and confirm
+68. Choose **Delete Profile…** for one profile. Confirm the sheet names the
+    profile and says a backup of the previous file is kept in TerminalDB's
+    private AWS backups. Choose **Show Backups in Finder** and confirm Finder
+    shows the QA app's backups folder. Then confirm the deletion. The profile
+    leaves the list and other profiles are unchanged.
+69. On a row whose account and role a second profile name also uses, choose
+    **Delete Profile…**. Confirm the sheet names that row's profile and does
+    not ask which one to delete. Confirm, and check that only that name is
+    gone.
+70. Confirm a deletion while another AWS change or a status update is still
+    running. Confirm no "Try Again" alert appears and the profile is removed
+    when the other change is done.
+71. Choose **Remove Sign-In…** for an SSO sign-in with profiles. Confirm the
+    sheet lists the profiles that will be removed, mentions the backup, and
+    offers **Show Backups in Finder**. Cancel once and confirm
     nothing changed, then confirm and check that the sign-in and its profiles
     are gone. Inspect the fixture configuration: comments and unrelated
     sections are intact, and a backup of the previous file exists in the QA
@@ -443,57 +504,63 @@ Delete:
 
 Sharing from the menu:
 
-65. Open a signed-in profile's actions menu and choose **Share with Approved
+72. Open a signed-in profile's actions menu and choose **Share with Approved
     Macs**. Confirm the row reads **Ready** with a small **Shared from This
     Mac** marker at the right of its first line.
-66. Open the same menu and choose **Stop Sharing…**. Confirm the confirmation
+73. Open the same menu and choose **Stop Sharing…**. Confirm the confirmation
     sheet, then confirm the row returns to **Ready**.
-67. Confirm no profile row has a share button, and that no menu contains
+74. Confirm no profile row has a share button, and that no menu contains
     **Check Access**, **Copy Profile Name**, or **Sign In Without Ending
     Session**.
-68. Choose **Sharing…**. Confirm the Sharing page opens, then use the
+75. Share a profile on a QA app that has no Macs chosen for sharing. Confirm
+    a row reading "Choose which Macs receive the profiles you share." with
+    **Choose Macs** appears once, below the sign-ins and **Other profiles**.
+    With two sign-ins signed out, confirm nothing stands between the **Sign
+    In to All** line and the first sign-in. Choose **Choose Macs** and
+    confirm the Sharing page opens.
+76. Choose **Sharing…**. Confirm the Sharing page opens, then use the
     **Profiles** back button to return.
 
 Remote Mac restrictions:
 
-69. Open a tab on a paired QA Mac and open **Accounts → AWS** from that tab.
+77. Open a tab on a paired QA Mac and open **Accounts → AWS** from that tab.
     Confirm its sign-ins show their state and time left, with no **Add…**,
     **Reauthenticate**, **Session Length**, edit, or delete.
-70. Set a sign-in on the remote Mac to signed out. Confirm its header offers
+78. Set a sign-in on the remote Mac to signed out. Confirm its header offers
     **Sign In Here…**, and that choosing it runs the browser sign-in on the
     Mac you are using.
-71. Click **AWS** in that tab's footer. Confirm the popover shows the remote
+79. Click **AWS** in that tab's footer. Confirm the popover shows the remote
     Mac's sign-in states with no sign-in buttons, no **Sign In to All** and
     no reminder setting, and says sign-ins are renewed on that Mac.
-72. Without control of the remote session, confirm profile menus offer no
+80. Without control of the remote session, confirm profile menus offer no
     changes. Take control and confirm only the remote sharing and mapping
     actions appear.
 
-73. If a QA Mac with an older TerminalDB is available, open a tab on it and
+81. If a QA Mac with an older TerminalDB is available, open a tab on it and
     open **Accounts → AWS**. Confirm a flat profile list with no sign-in
     headers. Confirm an unchecked row offers **Check Access** when you have
     control, and says to update TerminalDB on that Mac when you do not.
 
 Configuration that is not writable:
 
-74. Quit the QA app, make the fixture AWS configuration folder read-only, and
+82. Quit the QA app, make the fixture AWS configuration folder read-only, and
     reopen. Confirm **Add…** is disabled and the reason is written in orange
     beside it, saying the AWS configuration folder is read-only. Confirm the
     edit and delete menu items are disabled with the same reason in their
     tooltips.
-75. Confirm **Sign In**, **Reauthenticate**, **Session Length**, and sharing
+83. Confirm **Sign In**, **Reauthenticate**, **Session Length**, and sharing
     from the menu still work.
-76. Restore the folder. Move the fixture configuration file into another
+84. Restore the folder. Move the fixture configuration file into another
     folder of your own and leave a symbolic link in its place. Confirm
     **Add…** is enabled. Add a profile, then confirm the link is still a link
     and the file it leads to holds the new profile.
-77. Point the link at a file that does not exist. Confirm **Add…** is
+85. Point the link at a file that does not exist. Confirm **Add…** is
     disabled and the reason says the link leads to a missing file. Restore the
     fixture and confirm **Add…** is enabled again.
 
 Cleanup:
 
-78. Confirm the current app, paired-device trust, real AWS configuration,
+86. Confirm the current app, paired-device trust, real AWS configuration,
     and approved sharing remain intact. Remove temporary QA apps and helpers.
 
 ## Outcomes
