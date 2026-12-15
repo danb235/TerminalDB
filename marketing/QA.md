@@ -252,6 +252,11 @@ Native capture outcomes:
   forward: the frontmost app was the same before and after the run, and the
   status bar popover stayed open for its capture while the app was inactive.
   The inactive window look in the captures is expected.
+- Last recapture on the build that sizes buttons from their titles: three
+  images changed (slightly wider action buttons and new end times) and the
+  hero image came out byte-identical. The run again stayed in the background.
+  Every control name the page quotes was checked against that build's strings
+  and none had changed, so the copy is unchanged.
 - The run does not write to the installed app's preferences. The expanded
   sign-ins preference in the installed app's domain read the same before and
   after the run, with the sign-in left expanded at quit.
