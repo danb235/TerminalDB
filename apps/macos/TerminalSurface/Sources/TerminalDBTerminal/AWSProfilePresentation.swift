@@ -554,8 +554,11 @@ extension AWSSignInPresentation {
     /// The service's sentence, with whether it says more than the headers do.
     /// `attempt` is the sign-in the last browser sign-in was for, before and
     /// now. Without one, the line matters when any sign-in needs attention.
-    static func statusLine(phase: String, attempt: (before: Self, after: Self?)?, signIns: [Self], now: Date = Date()) -> AWSStatusLine {
+    /// `flagged` is the service's own word (`phaseNeedsAttention`) that the
+    /// sentence reports a problem: it is then shown whatever else is healthy.
+    static func statusLine(phase: String, flagged: Bool = false, attempt: (before: Self, after: Self?)?, signIns: [Self], now: Date = Date()) -> AWSStatusLine {
         guard !phase.isEmpty else { return .init(text: "", needsAttention: false) }
+        if flagged { return .init(text: phase, needsAttention: true) }
         if let attempt { return .init(text: phase, needsAttention: attemptNeedsAttention(before: attempt.before, after: attempt.after, now: now)) }
         return .init(text: phase, needsAttention: signIns.contains { $0.summary(profileCount: $0.profileIDs.count, now: now).needsAttention })
     }

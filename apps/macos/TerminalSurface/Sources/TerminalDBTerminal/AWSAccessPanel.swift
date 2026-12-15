@@ -1698,7 +1698,7 @@ public final class TDBAWSAccessPanel: NSObject, NSWindowDelegate, NSMenuDelegate
         guard checksItself, !phase.isEmpty else { return phase }
         let signIns = AWSSignInPresentation.signIns(catalog: catalog) ?? []
         let attempt = attemptBefore.map { before in (before: before, after: signIns.first { $0.id == before.id }) }
-        return AWSSignInPresentation.statusLine(phase: phase, attempt: attempt, signIns: signIns, now: now).shown
+        return AWSSignInPresentation.statusLine(phase: phase, flagged: catalog["phaseNeedsAttention"] as? Bool == true, attempt: attempt, signIns: signIns, now: now).shown
     }
 
     // Remembers each sign-in as it last stood while no browser sign-in was

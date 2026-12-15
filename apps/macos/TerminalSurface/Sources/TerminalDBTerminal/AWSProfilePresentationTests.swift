@@ -279,6 +279,18 @@ enum AWSProfilePresentationTests {
         // A problem word in a healthy state is not a problem.
         try check(!line("No failed checks remain. Nothing was denied.", lineOut, inLater).needsAttention && line("AWS sign-in failed.", lineOut, inLater).shown.isEmpty)
         try check(!line("AWS sign-in failed. Try again.", nil, nil, all: [inLater]).needsAttention)
+        // The service saying its sentence is a problem shows it, with no
+        // attempt tracked and every sign-in healthy. Its saying nothing
+        // changes nothing, and there is never a line without a sentence.
+        func flaggedLine(_ phase: String, _ flagged: Bool, all: [AWSSignInPresentation]) -> AWSStatusLine {
+            AWSSignInPresentation.statusLine(phase: phase, flagged: flagged, attempt: nil, signIns: all, now: lineNow)
+        }
+        let failure = "AWS sign-in did not finish. Try Sign In again."
+        try check(flaggedLine(failure, true, all: [inLater]) == AWSStatusLine(text: failure, needsAttention: true) && flaggedLine(failure, true, all: [inLater]).shown == failure)
+        try check(flaggedLine(failure, true, all: []).needsAttention && !flaggedLine(failure, false, all: [inLater]).needsAttention && flaggedLine(failure, false, all: [inLater]).shown.isEmpty)
+        try check(!flaggedLine("", true, all: [inLater]).needsAttention && flaggedLine("", true, all: [inLater]).shown.isEmpty)
+        try check(AWSSignInPresentation.statusLine(phase: failure, flagged: true, attempt: (lineOut, inLater), signIns: [inLater], now: lineNow).needsAttention)
+        try check(!flaggedLine("Complete AWS sign-in in your browser on this Mac.", false, all: [inLater]).needsAttention)
         // A cheerful sentence about a sign-in that did not sign in is one.
         try check(line("All done.", lineOut, lineOut).needsAttention && line("All done.", lineOut, lineOut).shown == "All done.")
         try check(line("SSO session signed in.", inEarlier, inEarlier).needsAttention && !line("SSO session signed in.", inEarlier, inLater).needsAttention)
