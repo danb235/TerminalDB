@@ -64,6 +64,12 @@ public final class TDBAWSFooterPresentation: NSObject {
         // What the footer has something to say about, most pressing first. A
         // sign-in that was never used, or whose state is unknown, stays out.
         let shown = ended + lapsed + active + open
+        // Which sign-ins need a sign-in is one rule, shared with the Accounts
+        // page. Which of them the title asks about is the footer's own, quieter
+        // question: one that ended more than a day ago no longer raises it.
+        let needs: [Bool] = signIns.map { AWSSignInNeed.needsSignIn($0, now: clock) }
+        let nagging: [Int] = (ended + lapsed).filter { nags(signIns[$0], phases[$0], now: clock) }
+        let quietNeeds: [Int] = phases.indices.filter { needs[$0] && !nagging.contains($0) }
         // The service summary also covers profile checks. A problem there that
         // signing in cannot fix must stay visible.
         let lowered = base.title.lowercased()
@@ -77,7 +83,12 @@ public final class TDBAWSFooterPresentation: NSObject {
         var title = base.title, attention = base.attention
         var titles: [String] = []
         var precise: [Int] = []     // sign-ins whose countdown the title shows in seconds
-        let needing = ended + lapsed
+        // Once the title asks at all, its number is the full count, the same
+        // number Sign In to All and the Accounts page show.
+        let needing: [Int] = nagging.isEmpty ? [] : nagging + quietNeeds
+        // A sign-in in its last ten minutes outranks a profile problem.
+        let urgent = active.first.map { (seconds($0) ?? Int.max) <= secondsModeLimit } ?? false
+        var quietShown = false
         let ending = active.filter { (seconds($0) ?? Int.max) <= quietSeconds }
         func forms(_ named: (Int) -> String, _ bare: String, _ more: String) -> [String] {
             var result: [String] = []
@@ -88,10 +99,6 @@ public final class TDBAWSFooterPresentation: NSObject {
         }
         if signingIn {
             title = "AWS · Signing in…"; attention = problem
-        } else if problem, !shown.isEmpty {
-            // Keep the problem in the footer. The sign-in state stays in the
-            // tooltip, the spoken value and the popover.
-            attention = true
         } else if needing.count > 1 {
             titles = ["AWS · Sign in · \(needing.count)", "AWS · Sign in"]; attention = true
         } else if let first = needing.first {
@@ -101,6 +108,14 @@ public final class TDBAWSFooterPresentation: NSObject {
                 ? forms({ "AWS · Sign in to " + middle(name, $0) }, "AWS · Sign in", more)
                 : forms({ "AWS · " + middle(name, $0) + " may have ended" }, "AWS · Session may have ended", more)
             attention = true
+        } else if problem, !urgent {
+            // A problem with a profile, which signing in cannot fix. A sign-in
+            // in its last hour keeps its time beside it when there is room.
+            attention = true
+            if let first = ending.first, let left = seconds(first) {
+                titles = [base.title + " · " + countdown(left), base.title]
+                precise = [first]
+            }
         } else if let first = ending.first, let left = seconds(first) {
             let name = signIns[first].title
             let more = ending.count > 1 ? " · +\(ending.count - 1)" : ""
@@ -108,10 +123,10 @@ public final class TDBAWSFooterPresentation: NSObject {
             attention = attention || left <= attentionSeconds
             precise = [first]
         } else if let first = active.first, let left = seconds(first) {
-            title = "AWS · " + quiet(left)
+            title = "AWS · " + quiet(left); quietShown = true
         } else if !open.isEmpty {
             title = "AWS · Signed in"
-        } else if !problem {
+        } else {
             // Nothing is signed in and nothing ended recently. An invitation,
             // not an alarm.
             title = "AWS · Sign in"; attention = false
@@ -150,23 +165,21 @@ public final class TDBAWSFooterPresentation: NSObject {
         // The tooltip and spoken value are redrawn with every status update.
         var refresh = 0.0, rowsRefresh = 0.0
         func sooner(_ wait: Double, _ current: inout Double) { if wait > 0, current == 0 || wait < current { current = wait } }
-        let titleCounts = !signingIn && !(problem && !shown.isEmpty)
         for index in active {
             guard let left = seconds(index), let end = signIns[index].expectedEnd else { continue }
             let remaining = end - clock
             // A popover row shows every countdown, in minutes or in seconds.
             sooner(remaining - Double(nextChange(left)), &rowsRefresh)
             sooner(remaining, &refresh)
-            guard titleCounts else { continue }
-            if left > quietSeconds {
-                sooner(remaining - Double(quietSeconds), &refresh)
-                if index == active.first, needing.isEmpty, ending.isEmpty { sooner(remaining - Double(nextQuietChange(left)), &refresh) }
-            } else if precise.contains(index) {
-                sooner(remaining - Double(nextChange(left)), &refresh)
-            }
+            guard !signingIn else { continue }
+            // Entering the last hour or the last ten minutes can change the title's form.
+            if left > quietSeconds { sooner(remaining - Double(quietSeconds), &refresh) }
+            if left > secondsModeLimit { sooner(remaining - Double(secondsModeLimit), &refresh) }
+            if quietShown, index == active.first { sooner(remaining - Double(nextQuietChange(left)), &refresh) }
+            if precise.contains(index) { sooner(remaining - Double(nextChange(left)), &refresh) }
         }
         // A reminder for an ended sign-in lapses a day after it ended.
-        for index in ended {
+        for index in nagging {
             let signIn = signIns[index]
             guard signIn.state == "signedOut", let last = signIn.endedAt ?? [signIn.expectedEnd, signIn.signedInAt].compactMap({ $0 }).max() else { continue }
             sooner(last + reminderWindow - clock + 1, &refresh)
@@ -180,8 +193,9 @@ public final class TDBAWSFooterPresentation: NSObject {
         let grouped = phases.contains { $0 != .never }
         func rank(_ index: Int) -> (Int, Int) {
             switch phases[index] {
-            case .ended, .lapsed, .unknown: return (0, 0)
-            case .never: return (grouped ? 4 : 0, 0)
+            case .ended, .lapsed: return (0, 0)
+            case .unknown: return needs[index] ? (0, 0) : (3, Int.max)
+            case .never: return (4, 0)
             case .signingIn: return (1, 0)
             case .active(let left): return (left <= quietSeconds ? 2 : 3, left)
             case .signedIn: return (3, Int.max)
@@ -194,28 +208,19 @@ public final class TDBAWSFooterPresentation: NSObject {
             let phase = phases[index]
             var row: [String: Any] = ["id": signIn.id, "title": signIn.title, "state": rowLine(signIn, phase, now: now),
                                       "phase": phaseName(phase), "group": grouped && phase == .never ? "unused" : "main"]
-            var alert = phase == .ended || phase == .lapsed
+            var alert = nagging.contains(index)
             if case .active(let left) = phase { alert = left <= attentionSeconds }
             row["attention"] = alert
-            var wants = false
-            switch phase {
-            case .ended, .lapsed, .unknown: wants = true
-            case .never: wants = !grouped
-            default: break
-            }
+            let wants = needs[index]
             if local {
                 if phase == .signingIn {
                     row["action"] = ["title": "Cancel", "operation": cancelOperation, "enabled": true,
                                      "payload": attempt.map { ["signInAttempt": $0] } ?? [String: Any](), "hint": "Cancel the sign-in for " + signIn.title]
                 } else if !signIn.start.isEmpty {
-                    var reauthenticate = false
-                    switch phase {
-                    case .active, .signedIn: reauthenticate = true
-                    default: break
-                    }
+                    let reauthenticate = actionTitle(phase) == "Reauthenticate"
                     var payload = signIn.start
                     if reauthenticate && signIn.canRestart { payload["restart"] = true }
-                    row["action"] = ["title": reauthenticate ? "Reauthenticate" : "Sign In", "operation": startOperation, "enabled": !signingIn,
+                    row["action"] = ["title": actionTitle(phase), "operation": startOperation, "enabled": !signingIn,
                                      "payload": payload, "hint": (reauthenticate ? "Reauthenticate " : "Sign in to ") + signIn.title]
                     // What Sign In to All sends: the catalog's payload, unchanged.
                     if wants { row["start"] = signIn.start; needsSignIn += 1 }
@@ -231,7 +236,7 @@ public final class TDBAWSFooterPresentation: NSObject {
 
         return ["title": title, "titles": titles, "attention": attention,
                 "detail": sentences.joined(separator: " "), "spoken": spoken,
-                "refreshAfter": refresh, "rowsRefreshAfter": rowsRefresh, "rows": rows,
+                "refreshAfter": refresh, "rowsRefreshAfter": rowsRefresh, "rows": rows, "problems": problem ? profileProblems(snapshot, title: base.title, now: now) : [[String: String]](),
                 "signInAllCount": needsSignIn, "hasSignIns": true]
     }
 
@@ -284,7 +289,7 @@ public final class TDBAWSFooterPresentation: NSObject {
         let attention = count > 0 && state == "ready"
         let result: [String: Any] = ["title": title, "titles": [title], "attention": attention, "detail": detail,
                                      "spoken": spokenTitle(title), "refreshAfter": 0.0, "rowsRefreshAfter": 0.0,
-                                     "rows": [[String: Any]](), "signInAllCount": 0, "hasSignIns": false]
+                                     "rows": [[String: Any]](), "problems": [[String: String]](), "signInAllCount": 0, "hasSignIns": false]
         return (state == "ready", title, detail, attention, result)
     }
 
@@ -350,14 +355,54 @@ public final class TDBAWSFooterPresentation: NSObject {
             if remaining > 0 { return .active(max(1, Int(min(remaining, 4_000_000_000).rounded(.up)))) }
             return signIn.endIsEstimate ? .lapsed : .ended
         case "signedOut":
-            // Only a session the user had here is worth a reminder, and only
-            // for a day. A sign-in left signed out for longer is one the user
-            // is not using, and it must not displace a live countdown.
-            guard signIn.endedAt != nil || signIn.signedInAt != nil else { return .never }
-            let last = signIn.endedAt ?? [signIn.expectedEnd, signIn.signedInAt].compactMap({ $0 }).max() ?? now
-            return now - last <= reminderWindow ? .ended : .never
+            // A sign-in the user had here has ended, however long ago. One
+            // never used on this Mac is only an offer.
+            return AWSSignInNeed.needsSignIn(signIn, now: now) ? .ended : .never
         default: return .unknown
         }
+    }
+
+    // Whether the footer title asks about a sign-in that needs a sign-in. A
+    // session left signed out for more than a day is one the user is not
+    // using now, and it must not displace a live countdown. It still counts.
+    static func nags(_ signIn: SignIn, _ phase: Phase, now: Double) -> Bool {
+        guard phase == .ended || phase == .lapsed else { return false }
+        guard signIn.state == "signedOut" else { return true }
+        let last = signIn.endedAt ?? [signIn.expectedEnd, signIn.signedInAt].compactMap({ $0 }).max() ?? now
+        return now - last <= reminderWindow
+    }
+
+    // The wording of a sign-in's one button. The popover row and the reminder
+    // notification both use it, so they cannot disagree.
+    static func actionTitle(_ phase: Phase) -> String {
+        switch phase {
+        case .signingIn: return "Cancel"
+        case .active, .signedIn: return "Reauthenticate"
+        default: return "Sign In"
+        }
+    }
+
+    // The profiles behind a problem title, for the popover: name and what is
+    // wrong. Sign-in needs are left out, since the rows above already say them.
+    static func profileProblems(_ snapshot: [String: Any], title: String, now: Date) -> [[String: String]] {
+        let catalog = snapshot["catalog"] as? [String: Any] ?? [:]
+        let sources = Set(catalog["sources"] as? [String] ?? [])
+        var problems: [[String: String]] = []
+        for row in AWSProfilePresentation.rows(catalog: catalog) {
+            guard row.hasLocalProfile || row.isInstalled, row.sourceCheck.state != "signInRequired" else { continue }
+            let state = row.rowState(isSource: sources.contains(row.id), sourceStatus: nil, isSigningIn: false, now: now)
+            let blocked = row.sourceCheck.state == "accessDenied" || row.sourceCheck.state == "checkFailed" || row.sourceCheck.state == "networkUnavailable"
+            guard state.needsAttention || blocked else { continue }
+            let text = state.needsAttention ? state.availabilityText : row.sourceCheck.guidance
+            guard !text.lowercased().contains("sign") else { continue }
+            problems.append(["name": clean(row.name), "detail": text])
+        }
+        if problems.isEmpty {
+            // The catalog did not say which. Say what the footer says.
+            let text = title.hasPrefix("AWS · ") ? String(title.dropFirst(6)) : title
+            problems.append(["name": "", "detail": text])
+        }
+        return problems
     }
 
     // MARK: Wording
@@ -565,5 +610,28 @@ public final class TDBAWSSignInChain: NSObject {
         // Nothing left that still needs a sign-in.
         total = 0; owner = nil; changed()
         return nil
+    }
+}
+
+// The one rule for "this sign-in needs a sign-in". The footer title, the
+// popover's rows, order and Sign In to All, the menu command and the reminders
+// all ask here. The Accounts page's Sign In to All bar takes its count from
+// the same footer presentation, so the numbers they show agree.
+//
+// A sign-in needs a sign-in when it was signed in on this Mac before and is
+// not signed in now: signed out, of unknown state, or past its expected end,
+// however long ago. Profiles on this Mac still depend on it. A sign-in never
+// used on this Mac is only an offer, and one in progress is being dealt with.
+enum AWSSignInNeed {
+    static func needsSignIn(state: String, signedInAt: Double?, expectedEnd: Double?, endedAt: Double?, now: Double) -> Bool {
+        switch state {
+        case "signingIn": return false
+        case "signedIn": return expectedEnd.map { $0 <= now } ?? false
+        default: return signedInAt != nil || endedAt != nil
+        }
+    }
+
+    static func needsSignIn(_ signIn: TDBAWSFooterPresentation.SignIn, now: Double) -> Bool {
+        needsSignIn(state: signIn.state, signedInAt: signIn.signedInAt, expectedEnd: signIn.expectedEnd, endedAt: signIn.endedAt, now: now)
     }
 }
