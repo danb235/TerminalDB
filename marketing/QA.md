@@ -242,10 +242,17 @@ Native capture outcomes:
   page it sits on the figure's dark background at 1440 and 390 pixels.
 - Compared with the 0.6.5 captures: Accounts now opens beside the terminal
   with Claude and AWS pages instead of covering it, and the status bar shows
-  an AWS item with the time left. At the default window size the Refresh Usage
-  and Add Claude Account buttons are cut off at the bottom of the Accounts
-  pane. That is an app layout defect with a fix in progress; recapture when it
-  lands.
+  an AWS item with the time left.
+- Recaptured after the Accounts pane fix: at the default window size the
+  Claude page shows Refresh Usage, Add Claude Account… and Sharing… whole in a
+  row pinned under the account list. The third account's usage line scrolls
+  beneath that row. The window was not enlarged.
+- The run does not write to the installed app's preferences. The expanded
+  sign-ins preference in the installed app's domain read the same before and
+  after the run, with the sign-in left expanded at quit.
+- Known blemish in the AWS capture: the top of one line of text shows through
+  just above the pinned status line at the bottom of the pane. It is the app's
+  layout at this window size, not the fixture.
 
 Visible browser outcomes (local preview, Chrome through Playwright):
 
@@ -277,6 +284,5 @@ Visible browser outcomes (local preview, Chrome through Playwright):
 
 Not executed or still pending:
 
-- Recapture the Claude Accounts image after the pinned button row fix.
 - The public site still serves the previous page until this change deploys.
 - Screenshot URLs use `?v=NEXT` until the release version is known.
