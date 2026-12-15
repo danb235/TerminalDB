@@ -232,10 +232,20 @@ Native capture outcomes:
   QA mode with a private home, a fixture AWS configuration, and stand-in `aws`
   and `claude` executables. No real account, host, path, or terminal content
   is in frame, and the window capture contains no pointer.
+- The AWS fixture has two sign-ins. One is signed in with about eight hours
+  left. The other was signed in earlier in the run and has ended, so the
+  popover lists it first with Sign In and the status bar names it. The hero
+  and Claude captures are taken while both are healthy, so their status bar
+  shows the quiet time left.
+- The status bar detail has an alpha channel. Any area outside the window and
+  popover is fully transparent, and it contains no opaque white pixels. On the
+  page it sits on the figure's dark background at 1440 and 390 pixels.
 - Compared with the 0.6.5 captures: Accounts now opens beside the terminal
   with Claude and AWS pages instead of covering it, and the status bar shows
   an AWS item with the time left. At the default window size the Refresh Usage
-  and Add Claude Account buttons sit below the fold of the Accounts pane.
+  and Add Claude Account buttons are cut off at the bottom of the Accounts
+  pane. That is an app layout defect with a fix in progress; recapture when it
+  lands.
 
 Visible browser outcomes (local preview, Chrome through Playwright):
 
@@ -247,8 +257,18 @@ Visible browser outcomes (local preview, Chrome through Playwright):
   1000 × 680).
 - Header links and the logo land their sections 104 pixels from the top,
   below the 75 pixel sticky header.
-- FAQ: the first disclosure opened with Enter and the second with Space after
-  Tab, with a visible focus outline. All eight are native disclosures.
+- FAQ: all eight disclosures opened from the keyboard in tab order,
+  alternating Enter and Space, with a visible focus outline. Enter closed the
+  last one again.
+- Reduced motion (emulated `prefers-reduced-motion: reduce`): the AWS header
+  link placed its section at once, with scroll behavior `auto` and no
+  transitions on links, buttons, or summaries.
+- 200% zoom, checked as its layout equivalent (a 720 pixel wide viewport for a
+  1440 pixel window): no horizontal overflow, no overlapping controls, and
+  every button and summary at least 38 pixels tall. The browser's own zoom
+  control was not used.
+- JavaScript disabled: not applicable. The page has no scripts and its
+  content security policy forbids them, so there is nothing to disable.
 - The page requested only its HTML, stylesheet, favicon, and four screenshots.
   It has no scripts or forms.
 - The three download links are identical and the URL redirects to the
@@ -257,6 +277,6 @@ Visible browser outcomes (local preview, Chrome through Playwright):
 
 Not executed or still pending:
 
-- OS reduced-motion setting, JavaScript-disabled browsing, and 200% zoom.
+- Recapture the Claude Accounts image after the pinned button row fix.
 - The public site still serves the previous page until this change deploys.
 - Screenshot URLs use `?v=NEXT` until the release version is known.
